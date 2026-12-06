@@ -7,7 +7,7 @@ import {
   type TowerId,
 } from '../data/towers';
 import { AudioEngine } from '../procedural/AudioEngine';
-import { applyDamageToEnemy } from '../sim/CombatSystem';
+import { applyDamageToEnemy, findDensestEnemyCluster } from '../sim/CombatSystem';
 import { EnemySystem } from '../sim/EnemySystem';
 import { FluidFlowField } from '../sim/FluidFlowField';
 import { GridMap } from '../sim/GridMap';
@@ -58,6 +58,7 @@ export class GameEngine {
   private lastTimestamp = 0;
   private elapsedTime = 0;
   private uiSyncAccum = 0;
+  private lastSyncedMetaVersion = -1;
 
   constructor(container: HTMLElement) {
     this.sceneMgr = new SceneManager(container);
@@ -73,6 +74,10 @@ export class GameEngine {
       onTriggerActiveSlot: (idx) => this.triggerActiveSlot(idx),
       onTriggerResonancePower: () => this.triggerDefaultResonancePower(),
       onUserGesture: () => this.audio.unlock(),
+      isModalOpen: () => {
+        const st = useGameStore.getState();
+        return st.metaModalOpen || st.sectorModalOpen || st.guideModalOpen;
+      },
     });
 
     if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mute') === '1') {
@@ -367,19 +372,36 @@ export class GameEngine {
       }
       this.audio.playAttack('electricity');
     } else if (mod.effectKey === 'active_lance') {
-      const target = this.enemies.enemies[0];
-      const cx = target ? target.x : this.grid.corePos.x;
-      const cz = target ? target.z : this.grid.corePos.z;
+      const { x: cx, z: cz } = findDensestEnemyCluster(
+        this.enemies.enemies,
+        3.6,
+        this.grid.corePos
+      );
       for (const e of this.enemies.enemies) {
         if (Math.hypot(e.x - cx, e.z - cz) <= 3.6) {
-          applyDamageToEnemy(e, { amount: 420, type: 'fire', isAoE: true }, mods, this.grid, this.enemies.enemies);
+          applyDamageToEnemy(e, { amount: 210, type: 'fire', isAoE: true }, mods, this.grid, this.enemies.enemies);
+          applyDamageToEnemy(e, { amount: 210, type: 'electricity', isAoE: true }, mods, this.grid, this.enemies.enemies);
         }
       }
+      this.sceneMgr.spawnAttackVisuals([
+        {
+          kind: 'aoe_ring',
+          color: '#ffd166',
+          damageType: 'fire',
+          points: [{ x: cx, y: 0.3, z: cz }],
+          radius: 3.6,
+        },
+      ]);
       this.audio.playAttack('fire');
     } else if (mod.effectKey === 'active_repair' || mod.effectKey === 'evolved_geo') {
       const amt = mod.effectKey === 'evolved_geo' ? 0.8 : 0.55;
       this.grid.repairTerrain(12, 12, 24, amt);
       if (mod.effectKey === 'evolved_geo') {
+        for (const t of this.grid.tiles) {
+          if (t.kind === 'wall' || t.kind === 'ridge') {
+            this.grid.reinforceTile(t.x, t.z, 1.0);
+          }
+        }
         for (const e of this.enemies.enemies) {
           if (e.def.domain === 'ground') {
             e.slowAmount = Math.max(e.slowAmount, 0.65);
@@ -502,7 +524,17 @@ export class GameEngine {
     // 3. Towers attack
     const fireMult =
       this.resonance.getTowerFireRateMultiplier() * (this.activeOverclockTimer > 0 ? 1.65 : 1);
-    this.towers.update(dt, this.grid, this.flow, this.enemies, combat, fireMult);
+    this.towers.update(dt, this.grid, this.flow, this.enemies, combat, fireMult, (sx, sz) => {
+      this.sceneMgr.spawnAttackVisuals([
+        {
+          kind: 'aoe_ring',
+          color: '#4cf6ff',
+          damageType: 'cold',
+          points: [{ x: sx, y: 0.35, z: sz }],
+          radius: 1.8,
+        },
+      ]);
+    });
     if (this.towers.recentVisuals.length > 0) {
       this.sceneMgr.spawnAttackVisuals(this.towers.recentVisuals);
       this.audio.playAttack(this.towers.recentVisuals[0].damageType);
@@ -647,6 +679,11 @@ export class GameEngine {
     const boss = this.enemies.enemies.find((e) => e.def.isBoss && !e.dead);
     const curWave = this.waves.getCurrentWave(this.sector);
 
+    const metaChanged = this.meta.version !== this.lastSyncedMetaVersion;
+    if (metaChanged) {
+      this.lastSyncedMetaVersion = this.meta.version;
+    }
+
     useGameStore.getState().pushSnapshot({
       sectorIndex: this.sector.index,
       sectorName: this.sector.name,
@@ -674,7 +711,7 @@ export class GameEngine {
       bossActiveName: boss ? `${boss.def.name} (${Math.round(boss.hp)}/${boss.maxHp})` : null,
       sectorOutcome: this.outcome,
       muted: this.audio.isMuted(),
-      meta: structuredClone(this.meta.state),
+      ...(metaChanged ? { meta: structuredClone(this.meta.state) } : {}),
     });
   }
 

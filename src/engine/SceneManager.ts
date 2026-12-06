@@ -60,10 +60,31 @@ export class SceneManager {
   private rainPoints: THREE.Points;
   private hoverIndicator: THREE.Mesh;
   private rangeRing: THREE.Mesh;
-  private gridTex!: THREE.CanvasTexture;
-  private pathTex!: THREE.CanvasTexture;
-  private crackedTex!: THREE.CanvasTexture;
+  private gridTex: THREE.CanvasTexture | null = null;
+  private pathTex: THREE.CanvasTexture | null = null;
+  private crackedTex: THREE.CanvasTexture | null = null;
+  private roughTex: THREE.CanvasTexture | null = null;
+  private skyTex: THREE.CanvasTexture | null = null;
   private envRT: THREE.WebGLRenderTarget | null = null;
+
+  private readonly sharedTileGeo = new THREE.BoxGeometry(0.96, 1, 0.96);
+  private readonly sharedFluidGeo = new THREE.PlaneGeometry(0.95, 0.95);
+  private readonly sharedRingGeo = new THREE.RingGeometry(0.18, 1.0, 28);
+  private readonly sharedBeamGeo = new THREE.CylinderGeometry(1, 1, 1, 6);
+  private readonly sharedFlashGeo = new THREE.SphereGeometry(0.22, 8, 8);
+  private readonly sharedSparkGeo = new THREE.OctahedronGeometry(1, 0);
+  private readonly sharedDamageBgGeo = new THREE.PlaneGeometry(0.76, 0.1);
+  private readonly sharedDamageFillGeo = new THREE.PlaneGeometry(0.72, 0.07);
+  private readonly sharedGeos = new Set<THREE.BufferGeometry>([
+    this.sharedTileGeo,
+    this.sharedFluidGeo,
+    this.sharedRingGeo,
+    this.sharedBeamGeo,
+    this.sharedFlashGeo,
+    this.sharedSparkGeo,
+    this.sharedDamageBgGeo,
+    this.sharedDamageFillGeo,
+  ]);
 
   // Isometric camera rig
   public camTarget = new THREE.Vector3(GRID_SIZE / 2 - 0.5, 0, GRID_SIZE / 2 - 0.5);
@@ -86,7 +107,8 @@ export class SceneManager {
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = createVaporwaveSkyTexture('#1a0b3b', '#4d1b7d', '#ff6b9d');
+    this.skyTex = createVaporwaveSkyTexture('#1a0b3b', '#4d1b7d', '#ff6b9d');
+    this.scene.background = this.skyTex;
     this.scene.fog = new THREE.FogExp2('#24124a', 0.0085);
 
     // Procedural PMREM environment map for Blade Runner wet-asphalt & chrome neon reflections (r187 compatible)
@@ -261,31 +283,58 @@ export class SceneManager {
     return new THREE.Points(geo, mat);
   }
 
+  private disposeObject(obj: THREE.Object3D): void {
+    obj.traverse((child) => {
+      if (child instanceof THREE.Mesh || child instanceof THREE.Line || child instanceof THREE.Points) {
+        if (child.geometry && !this.sharedGeos.has(child.geometry)) {
+          child.geometry.dispose();
+        }
+        const mat = child.material;
+        if (Array.isArray(mat)) {
+          for (const m of mat) {
+            if (m !== this.fluidMat) m.dispose();
+          }
+        } else if (mat && mat !== this.fluidMat) {
+          mat.dispose();
+        }
+      }
+    });
+  }
+
   public loadSector(sector: SectorDef, grid: GridMap): void {
     for (const m of this.tileMeshes) {
       this.worldRoot.remove(m);
-      m.geometry.dispose();
+      this.disposeObject(m);
     }
     for (const f of this.fluidMeshes) {
       this.worldRoot.remove(f);
-      f.geometry.dispose();
     }
     for (const p of this.spawnPortals) {
       this.worldRoot.remove(p);
+      this.disposeObject(p);
     }
     for (const bar of this.wallDamageBars.values()) {
       this.worldRoot.remove(bar.group);
+      this.disposeObject(bar.group);
     }
     this.wallDamageBars.clear();
     for (const l of this.spawnLights) {
       this.worldRoot.remove(l);
+      l.dispose();
     }
     for (const entry of this.towerMeshes.values()) {
       this.worldRoot.remove(entry.group);
+      this.disposeObject(entry.group);
     }
     for (const grp of this.enemyMeshes.values()) {
       this.worldRoot.remove(grp);
+      this.disposeObject(grp);
     }
+    for (const fx of this.activeVfx) {
+      this.worldRoot.remove(fx.obj);
+      this.disposeObject(fx.obj);
+    }
+    this.activeVfx = [];
     this.tileMeshes = [];
     this.fluidMeshes = [];
     this.spawnPortals = [];
@@ -293,12 +342,19 @@ export class SceneManager {
     this.towerMeshes.clear();
     this.enemyMeshes.clear();
 
+    this.gridTex?.dispose();
+    this.pathTex?.dispose();
+    this.crackedTex?.dispose();
+    this.roughTex?.dispose();
+    this.skyTex?.dispose();
+
     // Bright Vaporwave atmosphere per sector
-    this.scene.background = createVaporwaveSkyTexture(
+    this.skyTex = createVaporwaveSkyTexture(
       '#1a0b3b',
       sector.palette.skyGlow,
       sector.palette.sunBottom
     );
+    this.scene.background = this.skyTex;
     this.scene.fog = new THREE.FogExp2(sector.palette.fogColor, 0.0085);
     this.sunsetMat.uniforms.uTopColor.value.set(sector.palette.sunTop);
     this.sunsetMat.uniforms.uBottomColor.value.set(sector.palette.sunBottom);
@@ -306,22 +362,20 @@ export class SceneManager {
     this.gridTex = createNeonGridTexture(sector.palette.gridLine, '#dcd2ff');
     this.pathTex = createPathChevronTexture('#4cf6ff');
     this.crackedTex = createCrackedErosionTexture();
-    const roughTex = createWetAsphaltRoughnessTexture();
-    const tileGeo = new THREE.BoxGeometry(0.96, 1, 0.96);
-    const fluidGeo = new THREE.PlaneGeometry(0.95, 0.95);
+    this.roughTex = createWetAsphaltRoughnessTexture();
 
     for (const t of grid.tiles) {
       const isRoad = t.kind === 'path' || t.kind === 'spawn' || t.kind === 'core';
       const mat = new THREE.MeshStandardMaterial({
         map: isRoad ? this.pathTex : this.gridTex,
-        roughnessMap: roughTex,
+        roughnessMap: this.roughTex,
         color: '#47357a',
         roughness: 0.62,
         metalness: 0.16,
         emissive: '#1d1440',
         emissiveIntensity: 0.22,
       });
-      const mesh = new THREE.Mesh(tileGeo, mat);
+      const mesh = new THREE.Mesh(this.sharedTileGeo, mat);
       mesh.position.set(t.x, t.elevation * 0.5, t.z);
       mesh.scale.y = t.elevation;
       mesh.castShadow = true;
@@ -329,7 +383,7 @@ export class SceneManager {
       this.worldRoot.add(mesh);
       this.tileMeshes.push(mesh);
 
-      const fMesh = new THREE.Mesh(fluidGeo, this.fluidMat);
+      const fMesh = new THREE.Mesh(this.sharedFluidGeo, this.fluidMat);
       fMesh.rotation.x = -Math.PI / 2;
       fMesh.position.set(t.x, 0.1, t.z);
       fMesh.visible = false;
@@ -425,11 +479,11 @@ export class SceneManager {
         if (!bar) {
           const group = new THREE.Group();
           const bg = new THREE.Mesh(
-            new THREE.PlaneGeometry(0.76, 0.1),
+            this.sharedDamageBgGeo,
             new THREE.MeshBasicMaterial({ color: '#0b0518', side: THREE.DoubleSide })
           );
           const fill = new THREE.Mesh(
-            new THREE.PlaneGeometry(0.72, 0.07),
+            this.sharedDamageFillGeo,
             new THREE.MeshBasicMaterial({ color: '#ff7b29', side: THREE.DoubleSide })
           );
           fill.position.z = 0.005;
@@ -445,6 +499,7 @@ export class SceneManager {
         );
       } else if (bar) {
         this.worldRoot.remove(bar.group);
+        this.disposeObject(bar.group);
         this.wallDamageBars.delete(i);
       }
     }
@@ -457,7 +512,10 @@ export class SceneManager {
       aliveIds.add(tw.id);
       let entry = this.towerMeshes.get(tw.id);
       if (!entry || entry.tier !== tw.tier) {
-        if (entry) this.worldRoot.remove(entry.group);
+        if (entry) {
+          this.worldRoot.remove(entry.group);
+          this.disposeObject(entry.group);
+        }
         const grp = buildTowerMesh(tw.def, tw.tier);
         const tile = grid.get(tw.x, tw.z);
         const baseY = tw.def.id === 'hardlight' ? 0.08 : (tile?.elevation ?? 0.25);
@@ -500,6 +558,7 @@ export class SceneManager {
     for (const [id, entry] of this.towerMeshes.entries()) {
       if (!aliveIds.has(id)) {
         this.worldRoot.remove(entry.group);
+        this.disposeObject(entry.group);
         this.towerMeshes.delete(id);
       }
     }
@@ -562,6 +621,7 @@ export class SceneManager {
     for (const [id, grp] of this.enemyMeshes.entries()) {
       if (!aliveIds.has(id)) {
         this.worldRoot.remove(grp);
+        this.disposeObject(grp);
         this.enemyMeshes.delete(id);
       }
     }
@@ -576,7 +636,7 @@ export class SceneManager {
       if (v.kind === 'aoe_ring') {
         const pt = v.points[v.points.length - 1];
         const ring = new THREE.Mesh(
-          new THREE.RingGeometry(0.18, v.radius ?? 1.5, 28),
+          this.sharedRingGeo,
           new THREE.MeshBasicMaterial({
             color: v.color,
             side: THREE.DoubleSide,
@@ -584,6 +644,8 @@ export class SceneManager {
             opacity: 0.9,
           })
         );
+        const r = v.radius ?? 1.5;
+        ring.scale.set(r, r, 1);
         ring.rotation.x = -Math.PI / 2;
         ring.position.set(pt.x, 0.26, pt.z);
         this.worldRoot.add(ring);
@@ -601,13 +663,14 @@ export class SceneManager {
 
           const radius = v.kind === 'chain' ? 0.045 : 0.06;
           const beam = new THREE.Mesh(
-            new THREE.CylinderGeometry(radius, radius, len, 6),
+            this.sharedBeamGeo,
             new THREE.MeshBasicMaterial({
               color: hdrColor,
               transparent: true,
               opacity: 0.95,
             })
           );
+          beam.scale.set(radius, len, radius);
           beam.position.copy(a).addScaledVector(dir, 0.5);
           beam.quaternion.setFromUnitVectors(up, dir.normalize());
           this.worldRoot.add(beam);
@@ -616,7 +679,7 @@ export class SceneManager {
 
         const end = v.points[v.points.length - 1];
         const flash = new THREE.Mesh(
-          new THREE.SphereGeometry(0.22, 8, 8),
+          this.sharedFlashGeo,
           new THREE.MeshBasicMaterial({
             color: hdrColor,
             transparent: true,
@@ -637,13 +700,14 @@ export class SceneManager {
       const col = new THREE.Color(colors[i % colors.length]).multiplyScalar(1.9);
       const size = breach ? 0.14 : 0.095;
       const spark = new THREE.Mesh(
-        new THREE.OctahedronGeometry(size, 0),
+        this.sharedSparkGeo,
         new THREE.MeshBasicMaterial({
           color: col,
           transparent: true,
           opacity: 0.95,
         })
       );
+      spark.scale.setScalar(size);
       spark.position.set(
         x + (Math.random() - 0.5) * 0.65,
         0.55 + Math.random() * 0.25,
@@ -715,6 +779,7 @@ export class SceneManager {
       fx.life -= dt;
       if (fx.life <= 0) {
         this.worldRoot.remove(fx.obj);
+        this.disposeObject(fx.obj);
       } else {
         const ratio = fx.life / fx.maxLife;
         if (fx.vx !== undefined && fx.vy !== undefined && fx.vz !== undefined) {
@@ -722,7 +787,6 @@ export class SceneManager {
           fx.obj.position.y += fx.vy * dt;
           fx.obj.position.z += fx.vz * dt;
           fx.obj.rotation.y += dt * 8;
-          fx.obj.scale.setScalar(0.5 + 0.5 * ratio);
         }
         if (fx.obj instanceof THREE.Mesh) {
           (fx.obj.material as THREE.Material).opacity = ratio;
@@ -826,6 +890,17 @@ export class SceneManager {
   }
 
   public dispose(): void {
+    this.disposeObject(this.scene);
+    for (const geo of this.sharedGeos) {
+      geo.dispose();
+    }
+    this.gridTex?.dispose();
+    this.pathTex?.dispose();
+    this.crackedTex?.dispose();
+    this.roughTex?.dispose();
+    this.skyTex?.dispose();
+    this.fluidMat.dispose();
+    this.sunsetMat.dispose();
     this.envRT?.dispose();
     this.composer.dispose();
     this.renderer.dispose();

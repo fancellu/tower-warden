@@ -17,8 +17,6 @@ export interface WaveDef {
 
 export interface SectorPalette {
   gridLine: string;
-  wallColor: string;
-  ridgeColor: string;
   fogColor: string;
   sunTop: string;
   sunBottom: string;
@@ -122,8 +120,6 @@ export const SECTORS: SectorDef[] = [
     clearShardBonus: 45,
     palette: {
       gridLine: '#00f0ff',
-      wallColor: '#1b1136',
-      ridgeColor: '#2d1a4f',
       fogColor: '#0e0622',
       sunTop: '#ffbe0b',
       sunBottom: '#ff006e',
@@ -168,8 +164,6 @@ export const SECTORS: SectorDef[] = [
     clearShardBonus: 65,
     palette: {
       gridLine: '#34ffd2',
-      wallColor: '#0e1d36',
-      ridgeColor: '#19355c',
       fogColor: '#061124',
       sunTop: '#00f5d4',
       sunBottom: '#ff2a85',
@@ -214,8 +208,6 @@ export const SECTORS: SectorDef[] = [
     clearShardBonus: 85,
     palette: {
       gridLine: '#ff7b29',
-      wallColor: '#291029',
-      ridgeColor: '#481b3f',
       fogColor: '#18071c',
       sunTop: '#ffd166',
       sunBottom: '#ff2a85',
@@ -260,8 +252,6 @@ export const SECTORS: SectorDef[] = [
     clearShardBonus: 110,
     palette: {
       gridLine: '#a855f7',
-      wallColor: '#141428',
-      ridgeColor: '#27244b',
       fogColor: '#070714',
       sunTop: '#ff9e00',
       sunBottom: '#7209b7',
@@ -306,8 +296,6 @@ export const SECTORS: SectorDef[] = [
     clearShardBonus: 150,
     palette: {
       gridLine: '#ff2a85',
-      wallColor: '#1f0b24',
-      ridgeColor: '#3c1240',
       fogColor: '#0d0312',
       sunTop: '#ff006e',
       sunBottom: '#3a0ca3',

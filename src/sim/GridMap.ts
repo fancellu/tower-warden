@@ -1,5 +1,5 @@
 import type { SectorDef } from '../data/sectors';
-import type { TowerId } from '../data/towers';
+import { TOWER_DEFS, type TowerId } from '../data/towers';
 
 export type TileKind =
   | 'empty'
@@ -118,8 +118,8 @@ export class GridMap {
   public canPlaceTower(x: number, z: number, towerId: TowerId): boolean {
     const t = this.get(x, z);
     if (!t || t.towerInstanceId !== null) return false;
-    if (towerId === 'hardlight') {
-      // Hardlight Pylons can be placed on lane paths or breached channels (never directly on spawn or core)
+    if (TOWER_DEFS[towerId].placeOnPath) {
+      // Path-placed control towers go on lane paths or breached channels (never directly on spawn or core)
       return t.kind === 'path' || t.kind === 'breached';
     }
     return t.kind === 'empty' || t.kind === 'wall' || t.kind === 'ridge';

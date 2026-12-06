@@ -1,4 +1,5 @@
 import React from 'react';
+import { SECTORS } from '../data/sectors';
 import type { GameEngine } from '../engine/GameEngine';
 import { useGameStore } from '../store/gameStore';
 
@@ -61,7 +62,7 @@ export const PauseOverlay: React.FC<Props> = ({ engine }) => {
             >
               RETRY SECTOR
             </button>
-            {outcome === 'victory' && sectorIndex < 4 && (
+            {outcome === 'victory' && sectorIndex < SECTORS.length - 1 && (
               <button
                 onClick={() => engine?.loadSector(sectorIndex + 1)}
                 style={{

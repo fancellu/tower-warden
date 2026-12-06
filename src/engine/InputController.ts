@@ -13,6 +13,7 @@ export interface InputCallbacks {
   onTriggerActiveSlot: (index: number) => void;
   onTriggerResonancePower: () => void;
   onUserGesture: () => void;
+  isModalOpen: () => boolean;
 }
 
 export class InputController {
@@ -48,6 +49,7 @@ export class InputController {
   private handleKeyDown = (e: KeyboardEvent): void => {
     this.cb.onUserGesture();
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    if (this.cb.isModalOpen()) return;
 
     if (e.code === 'Space') {
       e.preventDefault();
@@ -56,10 +58,9 @@ export class InputController {
     }
 
     const key = e.key.toLowerCase();
-    if (key >= '1' && key <= '8') {
-      const idx = Number(key) - 1;
-      const def = TOWER_LIST[idx];
-      if (def) this.cb.onSelectBuildTower(def.id);
+    const towerMatch = TOWER_LIST.find((t) => t.hotkey === key);
+    if (towerMatch) {
+      this.cb.onSelectBuildTower(towerMatch.id);
     } else if (key === 'escape') {
       this.cb.onSelectBuildTower(null);
     } else if (key === 'q') {

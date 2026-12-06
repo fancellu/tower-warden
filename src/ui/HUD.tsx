@@ -1,4 +1,5 @@
 import React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import type { GameEngine } from '../engine/GameEngine';
 import type { ResonancePowerId } from '../sim/ResonanceSystem';
 import { useGameStore } from '../store/gameStore';
@@ -8,7 +9,33 @@ interface Props {
 }
 
 export const HUD: React.FC<Props> = ({ engine }) => {
-  const s = useGameStore();
+  const s = useGameStore(
+    useShallow((st) => ({
+      sectorName: st.sectorName,
+      waveNumber: st.waveNumber,
+      totalWaves: st.totalWaves,
+      hp: st.hp,
+      maxHp: st.maxHp,
+      credits: st.credits,
+      shards: st.meta.shards,
+      activeSlotsUnlocked: st.meta.activeSlotsUnlocked,
+      passiveSlotsUnlocked: st.meta.passiveSlotsUnlocked,
+      resonance: st.resonance,
+      resonanceZone: st.resonanceZone,
+      resonanceCooldown: st.resonanceCooldown,
+      waveActive: st.waveActive,
+      sectorOutcome: st.sectorOutcome,
+      intermissionTimer: st.intermissionTimer,
+      paused: st.paused,
+      gameSpeed: st.gameSpeed,
+      muted: st.muted,
+      alertText: st.alertText,
+      bossActiveName: st.bossActiveName,
+      setSectorModalOpen: st.setSectorModalOpen,
+      setMetaModalOpen: st.setMetaModalOpen,
+      setGuideModalOpen: st.setGuideModalOpen,
+    }))
+  );
 
   const zoneLabel =
     s.resonanceZone === 'dark'
@@ -93,7 +120,7 @@ export const HUD: React.FC<Props> = ({ engine }) => {
 
         <div style={{ fontSize: 12, whiteSpace: 'nowrap' }}>
           <span style={{ color: '#a695c4' }}>SH </span>
-          <strong style={{ color: '#ff4ecd' }}>{s.meta.shards}</strong>
+          <strong style={{ color: '#ff4ecd' }}>{s.shards}</strong>
         </div>
       </div>
 
@@ -278,7 +305,7 @@ export const HUD: React.FC<Props> = ({ engine }) => {
             whiteSpace: 'nowrap',
           }}
         >
-          META {s.meta.activeSlotsUnlocked}A/{s.meta.passiveSlotsUnlocked}P
+          META {s.activeSlotsUnlocked}A/{s.passiveSlotsUnlocked}P
         </button>
 
         <button

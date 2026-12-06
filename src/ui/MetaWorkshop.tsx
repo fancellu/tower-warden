@@ -331,7 +331,10 @@ export const MetaWorkshop: React.FC<Props> = ({ engine }) => {
                     <strong style={{ color: mod.color }}>{mod.name}</strong>
                     <button
                       onClick={() => {
-                        engine.meta.equipFromInventory(idx, 0);
+                        const slots =
+                          mod.kind === 'active' ? meta.equippedActive : meta.equippedPassive;
+                        const emptyIdx = slots.findIndex((slot) => slot === null);
+                        engine.meta.equipFromInventory(idx, emptyIdx !== -1 ? emptyIdx : 0);
                         refresh();
                       }}
                       style={{ fontSize: 10, padding: '3px 6px', borderRadius: 4, border: '1px solid #34ffd2', background: 'transparent', color: '#34ffd2' }}

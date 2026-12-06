@@ -147,7 +147,7 @@ export class TowerSystem {
         tile.barrierMaxHp = 0;
         grid.dirtyFlow = true;
       } else {
-        tile.kind = tile.baseKind === 'path' || tile.baseKind === 'breached' ? tile.baseKind : tile.baseKind;
+        tile.kind = tile.baseKind;
         grid.dirtyVisuals = true;
       }
     }
@@ -224,7 +224,7 @@ export class TowerSystem {
           const maxHp = Math.round((this.getStats(t).shieldMaxHp ?? 260) * mods.hardlightHpMult);
           tile.barrierMaxHp = maxHp;
           if (tile.barrierHp > 0 && tile.barrierHp < maxHp) {
-            tile.barrierHp = Math.min(maxHp, tile.barrierHp + maxHp * 0.04 * dt);
+            tile.barrierHp = Math.min(maxHp, tile.barrierHp + maxHp * mods.hardlightRegenRate * dt);
           }
         }
         continue;
@@ -327,6 +327,9 @@ export class TowerSystem {
     onShatter?: (x: number, z: number, dmg: number) => void
   ): void {
     const startPt = { x: tower.x, y: 1.05, z: tower.z };
+    const creditBonusKill = () => {
+      tower.kills++;
+    };
 
     // Warp Gate: teleports enemy backward along the flow field
     if (tower.def.id === 'warp') {
@@ -341,7 +344,8 @@ export class TowerSystem {
         mods,
         grid,
         enemySys.enemies,
-        onShatter
+        onShatter,
+        creditBonusKill
       );
       tower.damageDealt += dmg;
       if (target.dead) tower.kills++;
@@ -379,7 +383,8 @@ export class TowerSystem {
           mods,
           grid,
           enemySys.enemies,
-          onShatter
+          onShatter,
+          creditBonusKill
         );
         tower.damageDealt += dmg;
         if (current.dead) tower.kills++;
@@ -429,7 +434,8 @@ export class TowerSystem {
             mods,
             grid,
             enemySys.enemies,
-            onShatter
+            onShatter,
+            creditBonusKill
           );
           tower.damageDealt += dmg;
           if (e.dead) tower.kills++;
@@ -458,7 +464,8 @@ export class TowerSystem {
       mods,
       grid,
       enemySys.enemies,
-      onShatter
+      onShatter,
+      creditBonusKill
     );
     tower.damageDealt += dmg;
     if (target.dead) tower.kills++;

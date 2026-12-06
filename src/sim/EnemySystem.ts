@@ -126,16 +126,6 @@ export class EnemySystem {
       if (e.hp <= 0) {
         e.hp = 0;
         e.dead = true;
-        if (e.def.splitInto) {
-          for (let s = 0; s < e.def.splitInto.count; s++) {
-            spawnedSplits.push({
-              enemyId: e.def.splitInto.enemyId,
-              x: e.x + (Math.random() - 0.5) * 0.4,
-              z: e.z + (Math.random() - 0.5) * 0.4,
-            });
-          }
-        }
-        onKill(e);
         continue;
       }
 
@@ -262,24 +252,17 @@ export class EnemySystem {
       }
     }
 
-    // Spawn any splits / summoned drones
-    for (const s of spawnedSplits) {
-      this.spawn(s.enemyId, s.x, s.z, 1);
-    }
-
-    // Handle kills inflicted outside update (e.g. by towers)
+    // Process all dead/reached-core units in one pass (DoT kills, tower kills, shatter kills)
     const alive: EnemyInstance[] = [];
     for (const e of this.enemies) {
       if (e.dead) {
         if (e.def.splitInto) {
           for (let s = 0; s < e.def.splitInto.count; s++) {
-            const child = this.spawn(
-              e.def.splitInto.enemyId,
-              e.x + (Math.random() - 0.5) * 0.35,
-              e.z + (Math.random() - 0.5) * 0.35,
-              1
-            );
-            alive.push(child);
+            spawnedSplits.push({
+              enemyId: e.def.splitInto.enemyId,
+              x: e.x + (Math.random() - 0.5) * 0.35,
+              z: e.z + (Math.random() - 0.5) * 0.35,
+            });
           }
         }
         onKill(e);
@@ -290,6 +273,11 @@ export class EnemySystem {
       }
     }
     this.enemies = alive;
+
+    // Spawn any splits / summoned drones cleanly after iterating so none are duplicated
+    for (const s of spawnedSplits) {
+      this.spawn(s.enemyId, s.x, s.z, 1);
+    }
   }
 
   private triggerBossAbility(

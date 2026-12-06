@@ -11,6 +11,7 @@ export interface MetaCombatModifiers {
   resinResistanceBonus: number;
   dotDamageMult: number;
   hardlightHpMult: number;
+  hardlightRegenRate: number;
   hardlightReflect: number;
   superconductor: boolean;
   thermobaric: boolean;
@@ -25,10 +26,36 @@ export const DEFAULT_META_MODIFIERS: MetaCombatModifiers = {
   resinResistanceBonus: 0,
   dotDamageMult: 1,
   hardlightHpMult: 1,
+  hardlightRegenRate: 0.02,
   hardlightReflect: 0,
   superconductor: false,
   thermobaric: false,
 };
+
+export function findDensestEnemyCluster(
+  enemies: EnemyInstance[],
+  radius: number,
+  fallback: { x: number; z: number }
+): { x: number; z: number } {
+  const active = enemies.filter((e) => !e.dead && !e.reachedCore);
+  if (active.length === 0) return fallback;
+
+  let best = active[0];
+  let bestNeighbors = -1;
+  for (const candidate of active) {
+    let count = 0;
+    for (const other of active) {
+      if (Math.hypot(other.x - candidate.x, other.z - candidate.z) <= radius) {
+        count++;
+      }
+    }
+    if (count > bestNeighbors) {
+      bestNeighbors = count;
+      best = candidate;
+    }
+  }
+  return { x: best.x, z: best.z };
+}
 
 export interface DamageEvent {
   amount: number;
@@ -48,7 +75,8 @@ export function applyDamageToEnemy(
   mods: MetaCombatModifiers,
   grid?: GridMap,
   allEnemies?: EnemyInstance[],
-  onShatter?: (x: number, z: number, dmg: number) => void
+  onShatter?: (x: number, z: number, dmg: number) => void,
+  onBonusKill?: () => void
 ): number {
   if (enemy.dead) return 0;
 
@@ -120,9 +148,14 @@ export function applyDamageToEnemy(
     if (mods.thermobaric && enemy.freezeTimer > 0 && allEnemies) {
       enemy.freezeTimer = 0;
       for (const other of allEnemies) {
-        if (other.dead) continue;
+        if (other.dead || other.id === enemy.id) continue;
         if (Math.hypot(other.x - enemy.x, other.z - enemy.z) <= 2.1) {
           other.hp -= 120;
+          if (other.hp <= 0) {
+            other.hp = 0;
+            other.dead = true;
+            onBonusKill?.();
+          }
         }
       }
       onShatter?.(enemy.x, enemy.z, 120);
@@ -147,6 +180,7 @@ export function applyDamageToEnemy(
           if (other.hp <= 0) {
             other.hp = 0;
             other.dead = true;
+            onBonusKill?.();
           }
         }
       }

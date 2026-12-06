@@ -1,4 +1,5 @@
 import React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { META_MODULES } from '../data/metaModules';
 import { TOWER_LIST } from '../data/towers';
 import type { GameEngine } from '../engine/GameEngine';
@@ -12,8 +13,23 @@ interface Props {
 const ACTIVE_KEYS = ['Z', 'X', 'C', 'V'];
 
 export const BuildDock: React.FC<Props> = ({ engine }) => {
-  const s = useGameStore();
-  const unlockedSet = new Set(s.meta.unlockedTowers);
+  const s = useGameStore(
+    useShallow((st) => ({
+      coachTip: st.coachTip,
+      unlockedTowers: st.meta.unlockedTowers,
+      activeSlotsUnlocked: st.meta.activeSlotsUnlocked,
+      equippedActive: st.meta.equippedActive,
+      cd0: Math.ceil(st.activeCooldowns[0] ?? 0),
+      cd1: Math.ceil(st.activeCooldowns[1] ?? 0),
+      cd2: Math.ceil(st.activeCooldowns[2] ?? 0),
+      cd3: Math.ceil(st.activeCooldowns[3] ?? 0),
+      selectedBuildTower: st.selectedBuildTower,
+      credits: st.credits,
+      setMetaModalOpen: st.setMetaModalOpen,
+    }))
+  );
+  const cooldowns = [s.cd0, s.cd1, s.cd2, s.cd3];
+  const unlockedSet = new Set(s.unlockedTowers);
   const unlockedTowers = TOWER_LIST.filter((t) => unlockedSet.has(t.id));
   const lockedTowers = TOWER_LIST.filter((t) => !unlockedSet.has(t.id));
 
@@ -72,10 +88,10 @@ export const BuildDock: React.FC<Props> = ({ engine }) => {
             alignItems: 'center',
           }}
         >
-          {Array.from({ length: s.meta.activeSlotsUnlocked }).map((_, i) => {
-            const modId = s.meta.equippedActive[i];
+          {Array.from({ length: s.activeSlotsUnlocked }).map((_, i) => {
+            const modId = s.equippedActive[i];
             const mod = modId ? META_MODULES[modId] : null;
-            const cd = s.activeCooldowns[i] ?? 0;
+            const cd = cooldowns[i] ?? 0;
             return (
               <button
                 key={i}

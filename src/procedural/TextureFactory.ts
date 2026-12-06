@@ -155,44 +155,6 @@ export function createWetAsphaltRoughnessTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-export function createHexShieldTexture(color = '#00ffd5'): THREE.CanvasTexture {
-  const size = 256;
-  const [canvas, ctx] = createCanvas(size);
-  ctx.clearRect(0, 0, size, size);
-
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 2.5;
-  const r = 24;
-  const dx = r * 1.5;
-  const dy = r * Math.sqrt(3);
-
-  for (let row = -1; row < 10; row++) {
-    for (let col = -1; col < 10; col++) {
-      const cx = col * dx;
-      const cy = row * dy + (col % 2 === 0 ? 0 : dy / 2);
-      ctx.beginPath();
-      for (let i = 0; i < 6; i++) {
-        const angle = (Math.PI / 3) * i;
-        const px = cx + r * 0.9 * Math.cos(angle);
-        const py = cy + r * 0.9 * Math.sin(angle);
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.closePath();
-      ctx.globalAlpha = 0.65;
-      ctx.stroke();
-    }
-  }
-  ctx.globalAlpha = 1;
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.needsUpdate = true;
-  return tex;
-}
-
 /**
  * Generates a bright cracked erosion texture so damaged walls/ridges stand out unmistakably.
  */

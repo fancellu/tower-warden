@@ -140,8 +140,7 @@ export class FluidFlowField {
     grid: GridMap,
     dt: number,
     erosionMultiplier = 1,
-    resinResistanceBonus = 0,
-    onBarrierHit?: (x: number, z: number, dmg: number) => void
+    resinResistanceBonus = 0
   ): boolean {
     let anyBreach = false;
 
@@ -179,7 +178,6 @@ export class FluidFlowField {
             // Pooled fluid presses against Hardlight barrier
             const pressureDmg = t.fluidDepth * 14 * erosionMultiplier * dt;
             n.barrierHp = Math.max(0, n.barrierHp - pressureDmg);
-            onBarrierHit?.(nx, nz, pressureDmg);
             if (n.barrierHp <= 0) {
               grid.dirtyFlow = true;
             }

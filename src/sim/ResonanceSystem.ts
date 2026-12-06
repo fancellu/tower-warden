@@ -1,7 +1,11 @@
 import type { EnemySystem } from './EnemySystem';
 import type { GridMap } from './GridMap';
 import type { TowerSystem } from './TowerSystem';
-import { applyDamageToEnemy, type MetaCombatModifiers } from './CombatSystem';
+import {
+  applyDamageToEnemy,
+  findDensestEnemyCluster,
+  type MetaCombatModifiers,
+} from './CombatSystem';
 
 export type ResonanceZone = 'dark' | 'neutral' | 'light';
 
@@ -51,10 +55,6 @@ export class ResonanceSystem {
     if (this.overheatPenaltyTimer > 0) return 0.78;
     if (this.getZone() === 'light') return 1.12;
     return 1.0;
-  }
-
-  public getCritBonus(): number {
-    return this.getZone() === 'light' ? 0.15 : 0;
   }
 
   public activatePower(
@@ -112,12 +112,11 @@ export class ResonanceSystem {
     }
     if (power === 'solar_flare') {
       // Hits highest-density cluster + strips cloaks
-      let targetX = grid.corePos.x;
-      let targetZ = grid.corePos.z;
-      if (enemySys.enemies.length > 0) {
-        targetX = enemySys.enemies[0].x;
-        targetZ = enemySys.enemies[0].z;
-      }
+      const { x: targetX, z: targetZ } = findDensestEnemyCluster(
+        enemySys.enemies,
+        4.5,
+        grid.corePos
+      );
       for (const e of enemySys.enemies) {
         if (Math.hypot(e.x - targetX, e.z - targetZ) <= 4.5) {
           e.revealedTimer = Math.max(e.revealedTimer, 4.0);

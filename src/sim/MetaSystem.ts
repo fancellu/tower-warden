@@ -35,6 +35,7 @@ export function createInitialMetaState(): MetaSaveState {
 
 export class MetaSystem {
   public state: MetaSaveState;
+  public version = 1;
 
   constructor(initial?: MetaSaveState) {
     this.state = initial ? structuredClone(initial) : this.loadFromStorage();
@@ -93,6 +94,7 @@ export class MetaSystem {
   }
 
   public saveToStorage(): void {
+    this.version++;
     try {
       if (typeof localStorage !== 'undefined') {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(this.state));
@@ -306,6 +308,7 @@ export class MetaSystem {
         combat.resinResistanceBonus += 0.15;
       } else if (modId === 'hardlight_aegis') {
         combat.hardlightHpMult += 0.4;
+        combat.hardlightRegenRate = Math.max(combat.hardlightRegenRate, 0.06);
       } else if (modId === 'shard_miner') {
         startingCreditMult += 0.2;
         shardRewardMult += 0.25;
@@ -318,6 +321,7 @@ export class MetaSystem {
         combat.superconductor = true;
       } else if (modId === 'synth_bastion') {
         combat.hardlightHpMult += 0.7;
+        combat.hardlightRegenRate = Math.max(combat.hardlightRegenRate, 0.08);
         combat.hardlightReflect += 24;
         combat.resinResistanceBonus += 0.3;
       } else if (modId === 'thermobaric_virus') {

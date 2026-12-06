@@ -52,7 +52,7 @@ export const META_MODULES: Record<string, MetaModuleDef> = {
     tier: 'base',
     costShards: 30,
     color: '#00ffd5',
-    description: '+40% Hardlight shield HP & passive shield regen.',
+    description: '+40% Hardlight shield HP & 3x passive shield regen.',
     effectKey: 'hardlight_boost',
   },
   shard_miner: {
@@ -166,7 +166,7 @@ export const META_MODULES: Record<string, MetaModuleDef> = {
     costShards: 55,
     color: '#ff8cc2',
     recipe: ['hardlight_aegis', 'resin_mastery'],
-    description: 'EVOLVED: +70% shield HP, shields reflect damage, and walls resist 80% erosion.',
+    description: 'EVOLVED: +70% shield HP, 4x regen, shields reflect damage, & +30% wall erosion resistance.',
     effectKey: 'evolved_bastion',
   },
   hyper_reactor: {

@@ -118,4 +118,71 @@ describe('Damage Types, Grid Control & Boss Mechanics', () => {
     expect(distAfter).toBeGreaterThan(distBefore);
     expect(monolith.x).toBe(monoXBefore);
   });
+
+  it('Splitter killed by tower spawns exactly 2 droplets (no duplicates) and awards 1 kill', () => {
+    const grid = new GridMap(SECTORS[0]);
+    const flow = new FluidFlowField(grid.size);
+    flow.recompute(grid);
+    const enemies = new EnemySystem();
+
+    const splitter = enemies.spawn('splitter', 5, 2, 1);
+    applyDamageToEnemy(splitter, { amount: 500, type: 'fire' }, DEFAULT_META_MODIFIERS, grid, enemies.enemies);
+    expect(splitter.dead).toBe(true);
+
+    let killCallbacks = 0;
+    enemies.update(0.1, grid, flow, DEFAULT_META_MODIFIERS, () => {}, () => {}, () => {
+      killCallbacks++;
+    });
+
+    expect(killCallbacks).toBe(1);
+    expect(enemies.enemies.length).toBe(2);
+    expect(new Set(enemies.enemies.map((e) => e.id)).size).toBe(2);
+  });
+
+  it('Splitter killed by Burn DoT awards 1 kill and spawns exactly 2 droplets', () => {
+    const grid = new GridMap(SECTORS[0]);
+    const flow = new FluidFlowField(grid.size);
+    flow.recompute(grid);
+    const enemies = new EnemySystem();
+
+    const splitter = enemies.spawn('splitter', 5, 2, 1);
+    splitter.hp = 5;
+    splitter.burnDps = 100;
+    splitter.burnTimer = 2.0;
+
+    let killCallbacks = 0;
+    enemies.update(0.2, grid, flow, DEFAULT_META_MODIFIERS, () => {}, () => {}, () => {
+      killCallbacks++;
+    });
+
+    expect(killCallbacks).toBe(1);
+    expect(enemies.enemies.length).toBe(2);
+    expect(new Set(enemies.enemies.map((e) => e.id)).size).toBe(2);
+  });
+
+  it('Thermobaric burst marks killed neighbors dead immediately and credits bonus kill', () => {
+    const grid = new GridMap(SECTORS[0]);
+    const enemies = new EnemySystem();
+    const frozen = enemies.spawn('monolith', 5, 2, 1);
+    frozen.freezeTimer = 2.0;
+    const lowNeighbor = enemies.spawn('droplet', 5.5, 2, 1);
+    lowNeighbor.hp = 40;
+
+    let bonusKills = 0;
+    applyDamageToEnemy(
+      frozen,
+      { amount: 20, type: 'fire' },
+      { ...DEFAULT_META_MODIFIERS, thermobaric: true },
+      grid,
+      enemies.enemies,
+      undefined,
+      () => {
+        bonusKills++;
+      }
+    );
+
+    expect(lowNeighbor.dead).toBe(true);
+    expect(lowNeighbor.hp).toBe(0);
+    expect(bonusKills).toBe(1);
+  });
 });
