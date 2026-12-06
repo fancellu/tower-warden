@@ -1,90 +1,116 @@
 # Code Review — Tower Warden
 
-Reviewed every tracked file at commit `5849281`. These findings come from reading the code. Nothing was run or tested to reproduce them. They are ordered by severity. Nothing has been fixed yet.
+Reviewed every tracked file at commit `5849281`. The findings came from reading the code. Line references point to that commit.
+
+## Status
+
+All findings have been fixed. Each item's resolution was checked against the diff of the fix commit and the current code.
+
+| # | Finding | Severity | Status |
+| --- | --- | --- | --- |
+| 1 | Split children added to the enemy list twice | High | Fixed in `c75404e` |
+| 2 | DoT kills rewarded and split twice | High | Fixed in `c75404e` |
+| 3 | GPU memory leak (no `dispose`) | Medium | Fixed in `c75404e` |
+| 4 | Hotkeys work while a modal is open | Low | Fixed in `c75404e` |
+| 5 | Inventory "Equip" always replaces slot 1 | Low | Fixed in `c75404e` |
+| 6 | Module and power descriptions don't match their effects | Low | Fixed in `c75404e` |
+| 7 | Hard-coded sector count | Low | Fixed in `c75404e` |
+| 8 | HUD and build dock re-render 10×/s | Low | Fixed in `c75404e` |
+| 9 | Shatter and Thermobaric kills not recorded | Low | Fixed in `c75404e` |
+| — | Cleanup items | — | Fixed in `c75404e` |
+| 10 | Wave soft-lock (found after the review) | High | Fixed in `eb83b3d` |
 
 ## High
 
-### 1. Split children are added to the enemy list twice
+### 1. Split children are added to the enemy list twice — FIXED
 
-[src/sim/EnemySystem.ts:271-292](src/sim/EnemySystem.ts#L271-L292)
+**Problem:** the cleanup loop in `EnemySystem.update` spawned children into `this.enemies` while iterating over it, so each child was pushed onto `alive` twice. Duplicated children moved, deposited fluid and took AoE damage twice per frame.
 
-The cleanup loop runs `for (const e of this.enemies)`. When a dead `splitInto` enemy is found, it calls `this.spawn(...)`, which pushes the child onto `this.enemies`, the same array being iterated. It also pushes the child onto `alive`. `for...of` also visits elements appended during the loop, so the loop later reaches the child, sees it is alive, and pushes it onto `alive` a second time.
+**Fix (`c75404e`):** dead enemies are resolved in one pass, then `this.enemies` is replaced, and only then are splits and summons spawned. Each child is added exactly once.
 
-**Effect:** every Binary Splitter child shows up twice in `enemies`. It gets updated twice per frame (double speed, double fluid deposit, double erosion) and is hit twice by every AoE. The core is hit only once, because the second copy is skipped after `reachedCore` is set.
+### 2. Enemies killed by damage over time are rewarded and split twice — FIXED
 
-**Fix:** collect the children in a separate array and append them after the loop. Alternatively, iterate over a snapshot (`[...this.enemies]`) and don't push the children onto `alive` directly.
+**Problem:** the DoT branch called `onKill` and queued splits, and then the cleanup loop did both again for the same enemy. That gave double credits and resonance, and 4 droplets instead of 2.
 
-### 2. Enemies killed by damage over time are rewarded and split twice
-
-[src/sim/EnemySystem.ts:126-140](src/sim/EnemySystem.ts#L126-L140) and [src/sim/EnemySystem.ts:273-286](src/sim/EnemySystem.ts#L273-L286)
-
-When burn or poison kills an enemy in the main loop, the code sets `dead = true`, queues splits and calls `onKill(e)`. The cleanup loop then sees the same `dead` enemy, spawns its splits again and calls `onKill(e)` again.
-
-**Effect:** a damage-over-time kill gives double credits and double resonance (`GameEngine` `onKill` → `credits += rewardCredits`, `resonance.onEnemyKilled()`). A Splitter killed this way produces 4 droplets instead of 2, and because of bug 1 some of them are duplicated.
-
-**Fix:** leave the reward and split handling only in the cleanup loop. In the DoT branch, just mark the enemy dead and `continue`.
+**Fix (`c75404e`):** the DoT branch now only marks the enemy `dead`. Rewards and splits happen only in the single death pass.
 
 ## Medium
 
-### 3. GPU memory leak: Three.js objects are removed but never disposed
+### 3. GPU memory leak: Three.js objects removed but never disposed — FIXED
 
-[src/engine/SceneManager.ts](src/engine/SceneManager.ts)
+**Problem:** temporary effects, tower and enemy meshes, wall damage bars, and per-sector tile materials and textures were removed from the scene without disposing them.
 
-Each of these calls `worldRoot.remove(...)` without disposing the geometry or material:
+**Fix (`c75404e`):**
 
-- Temporary effects. Every attack creates a new `CylinderGeometry`/`SphereGeometry`/`RingGeometry` and a `MeshBasicMaterial` ([573-631](src/engine/SceneManager.ts#L573-L631)). Every erosion spark creates an `OctahedronGeometry` and a material ([633-663](src/engine/SceneManager.ts#L633-L663)). They are removed at [716-717](src/engine/SceneManager.ts#L716-L717).
-- Tower meshes when they are upgraded or sold, and enemy meshes when the enemy dies or leaves ([459-461](src/engine/SceneManager.ts#L459-L461), [500-505](src/engine/SceneManager.ts#L500-L505), [562-567](src/engine/SceneManager.ts#L562-L567)). `buildTowerMesh` and `buildEnemyMesh` create new geometries and materials for every instance, including a `ShaderMaterial` for each Hardlight shield.
-- Wall damage bars ([446-448](src/engine/SceneManager.ts#L446-L448)).
-- In `loadSector`: the materials of each tile, the grid, path, cracked and roughness textures, and the sky `scene.background` texture are all recreated without disposing the old ones ([264-312](src/engine/SceneManager.ts#L264-L312)).
-
-**Effect:** GPU memory grows with the number of attacks and enemies, so it likely gets worse on long sessions and higher sectors.
-
-**Fix:** add a `disposeObject(obj)` helper that traverses the object and disposes each geometry and material. Better still, share geometries and materials for temporary effects and only vary color and opacity. Each enemy mesh needs its own material, because its opacity and emissive color are changed per enemy.
+- Added a `SceneManager.disposeObject()` helper. It skips shared geometries and the shared fluid material.
+- Effects (ring, beam, flash, spark) and damage bars now use shared geometries, sized with `scale`.
+- Removing a tower, enemy, effect or damage bar now disposes it.
+- `loadSector` disposes the previous tile materials, textures (grid, path, cracked, roughness, sky), spawn lights and any active effects.
+- `dispose()` releases everything.
 
 ## Low
 
-### 4. Gameplay hotkeys still work while a modal is open
+### 4. Gameplay hotkeys still work while a modal is open — FIXED
 
-[src/engine/InputController.ts:48-88](src/engine/InputController.ts#L48-L88)
+**Fix (`c75404e`):** `InputController` takes an `isModalOpen` callback and ignores keys while the Meta, Sector or Guide modal is open.
 
-Keys are ignored only when the focus is in an `<input>` or `<textarea>`. With the Meta Workshop or Sector Select open, `S` still sells the selected tower, `U` upgrades it and `Space` toggles pause.
+### 5. The inventory "Equip" button always replaces slot 1 — FIXED
 
-### 5. The inventory "Equip" button always replaces slot 1
+**Fix (`c75404e`):** `MetaWorkshop` equips into the first empty slot of the module's kind. It falls back to slot 1 only if every slot is full.
 
-[src/ui/MetaWorkshop.tsx:334](src/ui/MetaWorkshop.tsx#L334)
+### 6. Module and power descriptions don't match their effects — FIXED
 
-`equipFromInventory(idx, 0)` always targets slot index 0. It moves whatever was in slot 1 back to the inventory, even when other slots are empty. It should use the first empty slot of the matching kind and fall back to slot 0.
+**Fix (`c75404e`):**
 
-### 6. Module and power descriptions don't match their effects
+- **Solar Lance:** now deals 210 fire + 210 electricity damage at the densest cluster, found with `findDensestEnemyCluster`, and shows a ring effect.
+- **Solar Flare:** now targets the densest cluster.
+- **Geo-Architect:** now applies a full resin coat to every wall and ridge.
+- **Synth Bastion:** the description now matches the effect: "+30% wall erosion resistance, 4× regen".
+- **Hardlight Aegis:** now has a real effect. Base shield regen is 2%/s, Aegis raises it to 6%/s (3×) and Synth Bastion to 8%/s (4×).
 
-- **Solar Lance:** [metaModules.ts:99](src/data/metaModules.ts#L99) says "Fire+Elec AoE to densest cluster". [GameEngine.ts:369-378](src/engine/GameEngine.ts#L369-L378) deals fire damage only, aimed at `enemies[0]`.
-- **Solar Flare:** the comment at [ResonanceSystem.ts:114](src/sim/ResonanceSystem.ts#L114) says "highest-density cluster", but the code also targets `enemies[0]`.
-- **Geo-Architect:** [metaModules.ts:146](src/data/metaModules.ts#L146) says "reinforces walls", but no resin coat is applied.
-- **Synth Bastion:** [metaModules.ts:169](src/data/metaModules.ts#L169) says "walls resist 80% erosion". It actually adds 0.3 to `resinResistanceBonus`, and total resistance is capped at 0.88 in `GridMap.applyErosion`.
-- **Hardlight Aegis:** [metaModules.ts:55](src/data/metaModules.ts#L55) advertises "passive shield regen", but every Hardlight shield already regenerates without the module.
+> Balance note: base Hardlight regen dropped from 4%/s to 2%/s as part of this change.
 
-### 7. Hard-coded sector count
+### 7. Hard-coded sector count — FIXED
 
-[src/ui/PauseOverlay.tsx:64](src/ui/PauseOverlay.tsx#L64) uses `sectorIndex < 4`. It should be `sectorIndex < SECTORS.length - 1`.
+**Fix (`c75404e`):** `PauseOverlay` now uses `SECTORS.length - 1`.
 
-### 8. The HUD and build dock re-render 10 times a second
+### 8. The HUD and build dock re-render 10 times a second — FIXED
 
-[src/ui/HUD.tsx:11](src/ui/HUD.tsx#L11) and [src/ui/BuildDock.tsx:15](src/ui/BuildDock.tsx#L15) subscribe to the whole store with `useGameStore()`. `syncHudImmediate` pushes a new snapshot every 0.1s, including `structuredClone(meta)` ([GameEngine.ts:677](src/engine/GameEngine.ts#L677)), so both components re-render every time, even when nothing changed. Using per-field selectors, or `useShallow`, would fix this.
+**Fix (`c75404e`):** `HUD` and `BuildDock` select fields with `useShallow`, and `BuildDock` rounds cooldowns to whole seconds. `GameEngine` keeps a `MetaSystem.version` counter and only clones `meta` into the snapshot when it has changed.
 
-### 9. Kills from shatter and Thermobaric damage aren't recorded on the spot
+### 9. Kills from shatter and Thermobaric damage aren't recorded on the spot — FIXED
 
-[src/sim/CombatSystem.ts:120-129](src/sim/CombatSystem.ts#L120-L129)
+**Fix (`c75404e`):** both the Thermobaric burst and the death shatter now mark kills as `dead` straight away. `applyDamageToEnemy` takes an `onBonusKill` callback, which `TowerSystem` uses to credit `kills` to the tower that caused them. Shatters now also show a ring effect, because the engine passes `onShatter` to `towers.update`.
 
-The Thermobaric burst lowers `other.hp` but never sets `dead`. The kill is only picked up on the next `EnemySystem.update`, and the tower that caused it never gets credit in `kills`. The death-shatter path ([141-154](src/sim/CombatSystem.ts#L141-L154)) does set `dead`, but it doesn't credit the tower either.
+## Cleanup — FIXED (`c75404e`)
 
-## Cleanup
-
-- **No-op ternary** at [src/sim/TowerSystem.ts:150](src/sim/TowerSystem.ts#L150): both branches return `tile.baseKind`.
-- **Unused code:**
+- **No-op ternary** in `TowerSystem.sellTower` replaced with `tile.kind = tile.baseKind`.
+- **Removed:**
   - `ResonanceSystem.getCritBonus()`
   - `TextureFactory.createHexShieldTexture()`
-  - the `onBarrierHit` parameter of `FluidFlowField.stepFluidAndErosion`
-  - the `onShatter` callbacks, which the engine never passes, so shatters have no visual effect
-  - `TowerDef.placeOnPath`, since placement is hard-coded in `GridMap.canPlaceTower`
+  - the `onBarrierHit` parameter of `stepFluidAndErosion`
   - `SectorPalette.wallColor` and `ridgeColor`
-- **`hotkey` field on tower definitions** is only displayed. The actual key binding comes from the order of `TOWER_LIST`, so the two can drift apart if the list is reordered.
+- **`onShatter` is now wired up** for the shatter effect (see 9).
+- **`TowerDef.placeOnPath`** is now used by `GridMap.canPlaceTower`.
+- **The `hotkey` field** now sets the key binding (`InputController` matches on `t.hotkey`), so it can no longer drift from what's displayed.
+
+## Found after the review
+
+### 10. A wave can soft-lock with enemies that never die or reach the core — FIXED
+
+**Symptom:** a wave shows as "LIVE" but no enemies are visible and the wave never ends. Seen in sector 02, wave 4.
+
+**Causes:**
+
+- **A Hardlight Pylon across the only lane left no route.** The flow field treated an active barrier as impassable. With the only lane blocked, the spawn's distance was 1,000,000 and enemies sat inside the spawn portal forever without attacking the barrier.
+- **Ground enemies on a non-passable tile could never leave it.** This happened when a breach was repaired into a wall under an enemy, or a pylon was placed on one. Movement only stepped onto passable tiles, so the enemy was pulled back to the center of its own tile and stayed hidden inside the block.
+- **Split children could spawn just off the lane** because of their random offset.
+
+**Fix (`eb83b3d`):**
+
+- **`FluidFlowField`:** routes through active barriers at a cost of `BARRIER_STEP_COST = 30`. Swarms still take a reasonable detour, and when there isn't one they push into the barrier and attack it.
+- **`EnemySystem`:** an enemy on a non-passable tile may always move toward its flow target, and an enemy standing on a barrier tile walks out of it instead of freezing.
+- **`EnemySystem.splitPosition`:** keeps a child on its parent's spot if the random offset would leave the lane.
+- **`stuckEnemies.test.ts`:** three regression tests. They fail on the old code and pass now.
+
+> Balance note: a pylon used to force a detour of any length. Now, if the detour is more than about 30 tiles longer, enemies break the barrier instead.
