@@ -176,7 +176,14 @@ export class EnemySystem {
         const nz = Math.max(0, Math.min(grid.size - 1, Math.round(nextZ)));
         const nextTile = grid.get(nx, nz);
 
-        if (nextTile && nextTile.barrierActive && nextTile.barrierHp > 0) {
+        // Enemies standing on a non-passable tile (e.g. a breach repaired back into a wall
+        // under them, or a split child nudged off the lane) may always walk off it toward
+        // the flow target, otherwise they'd be pulled back to the tile center forever.
+        const onPassable =
+          grid.isGroundPassable(tx, tz) || (tile.kind === 'ridge' && tile.fluidDepth > 1.2);
+        const nextIsOwnTile = nx === tx && nz === tz;
+
+        if (nextTile && nextTile.barrierActive && nextTile.barrierHp > 0 && !nextIsOwnTile) {
           // Pool against barrier and attack it
           tile.fluidDepth = Math.min(3, tile.fluidDepth + 0.5 * dt);
           const shieldHit = e.def.erosionPower * 18 * dt;
@@ -193,7 +200,7 @@ export class EnemySystem {
           const nextPassable =
             grid.isGroundPassable(nx, nz) ||
             Boolean(nextTile && nextTile.kind === 'ridge' && nextTile.fluidDepth > 1.2);
-          if (nextPassable) {
+          if (nextPassable || !onPassable) {
             e.x = Math.max(0.2, Math.min(grid.size - 1.2, nextX));
             e.z = Math.max(0.2, Math.min(grid.size - 1.2, nextZ));
             e.vx = steerX * moveSpeed;
@@ -258,11 +265,8 @@ export class EnemySystem {
       if (e.dead) {
         if (e.def.splitInto) {
           for (let s = 0; s < e.def.splitInto.count; s++) {
-            spawnedSplits.push({
-              enemyId: e.def.splitInto.enemyId,
-              x: e.x + (Math.random() - 0.5) * 0.35,
-              z: e.z + (Math.random() - 0.5) * 0.35,
-            });
+            const pos = this.splitPosition(e, grid);
+            spawnedSplits.push({ enemyId: e.def.splitInto.enemyId, x: pos.x, z: pos.z });
           }
         }
         onKill(e);
@@ -278,6 +282,14 @@ export class EnemySystem {
     for (const s of spawnedSplits) {
       this.spawn(s.enemyId, s.x, s.z, 1);
     }
+  }
+
+  /** Small random offset for a split child, kept on the parent's spot if the offset would leave the lane. */
+  private splitPosition(parent: EnemyInstance, grid: GridMap): { x: number; z: number } {
+    const x = parent.x + (Math.random() - 0.5) * 0.35;
+    const z = parent.z + (Math.random() - 0.5) * 0.35;
+    if (grid.isGroundPassable(Math.round(x), Math.round(z))) return { x, z };
+    return { x: parent.x, z: parent.z };
   }
 
   private triggerBossAbility(

@@ -7,6 +7,8 @@ const DIRS: ReadonlyArray<[number, number]> = [
   [0, -1],
 ];
 
+const BARRIER_STEP_COST = 30;
+
 export class FluidFlowField {
   public readonly distance: Float32Array;
   public readonly dirX: Float32Array;
@@ -61,6 +63,11 @@ export class FluidFlowField {
         if (grid.isGroundPassable(nx, nz)) {
           // Slight penalty through thick pooled fluid so fluid spreads organically around bottlenecks
           stepCost = 1 + tile.fluidDepth * 0.15;
+        } else if (tile.barrierActive && tile.barrierHp > 0) {
+          // Active Hardlight barrier: expensive enough that swarms take a reasonable detour,
+          // but always routable so a fully blocked lane makes enemies push into the shield
+          // (and attack it) instead of having no path and stalling the wave forever.
+          stepCost = BARRIER_STEP_COST;
         } else if (tile.kind === 'ridge' && tile.fluidDepth > 1.2) {
           // Spill-over over flooded low ridges!
           stepCost = 4.5;
