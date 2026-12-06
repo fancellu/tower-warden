@@ -1,0 +1,187 @@
+import React from 'react';
+import { META_MODULES } from '../data/metaModules';
+import { TOWER_LIST } from '../data/towers';
+import type { GameEngine } from '../engine/GameEngine';
+import { useGameStore } from '../store/gameStore';
+import { TargetDomainBadges, TowerIcon } from './TowerIcons';
+
+interface Props {
+  engine: GameEngine | null;
+}
+
+const ACTIVE_KEYS = ['Z', 'X', 'C', 'V'];
+
+export const BuildDock: React.FC<Props> = ({ engine }) => {
+  const s = useGameStore();
+  const unlockedSet = new Set(s.meta.unlockedTowers);
+  const unlockedTowers = TOWER_LIST.filter((t) => unlockedSet.has(t.id));
+  const lockedTowers = TOWER_LIST.filter((t) => !unlockedSet.has(t.id));
+
+  return (
+    <div
+      style={{
+        position: 'fixed',
+        bottom: 12,
+        left: 12,
+        right: 12,
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        gap: 8,
+        pointerEvents: 'none',
+        zIndex: 10,
+      }}
+    >
+      {/* Contextual Coaching Tip */}
+      {s.coachTip && (
+        <div
+          className="neon-panel"
+          style={{
+            pointerEvents: 'auto',
+            padding: '6px 14px',
+            borderColor: '#4cf6ff',
+            background: 'rgba(18, 12, 42, 0.88)',
+            color: '#e9d8fd',
+            fontSize: 12,
+            maxWidth: 760,
+            textAlign: 'center',
+          }}
+        >
+          {s.coachTip}
+        </div>
+      )}
+
+      <div
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          justifyContent: 'center',
+          alignItems: 'flex-end',
+          gap: 10,
+          width: '100%',
+        }}
+      >
+        {/* Active Meta Slots */}
+        <div
+          className="neon-panel"
+          style={{
+            pointerEvents: 'auto',
+            display: 'flex',
+            gap: 6,
+            padding: '6px 8px',
+            alignItems: 'center',
+          }}
+        >
+          {Array.from({ length: s.meta.activeSlotsUnlocked }).map((_, i) => {
+            const modId = s.meta.equippedActive[i];
+            const mod = modId ? META_MODULES[modId] : null;
+            const cd = s.activeCooldowns[i] ?? 0;
+            return (
+              <button
+                key={i}
+                onClick={() => (mod ? engine?.triggerActiveSlot(i) : s.setMetaModalOpen(true))}
+                disabled={Boolean(mod && cd > 0)}
+                title={mod ? `${mod.name}: ${mod.description}` : 'Empty Active Slot (open Meta)'}
+                style={{
+                  minWidth: 74,
+                  padding: '6px 8px',
+                  borderRadius: 7,
+                  background: mod ? 'rgba(255, 78, 205, 0.2)' : 'rgba(255,255,255,0.06)',
+                  border: `1px solid ${mod ? mod.color : 'rgba(255,255,255,0.24)'}`,
+                  color: '#fff',
+                  fontSize: 11,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: 2,
+                }}
+              >
+                <span style={{ color: '#c4b5fd', fontSize: 10 }}>[{ACTIVE_KEYS[i]}]</span>
+                <strong style={{ fontSize: 11 }}>{mod ? mod.name.split(' ')[0] : '+ACTIVE'}</strong>
+                {cd > 0 && <span style={{ color: '#ffd166', fontSize: 10 }}>{cd.toFixed(0)}s</span>}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Unlocked Towers + Teased Next Unlocks */}
+        <div
+          className="neon-panel"
+          style={{
+            pointerEvents: 'auto',
+            display: 'flex',
+            flexWrap: 'wrap',
+            gap: 6,
+            padding: '6px 8px',
+            justifyContent: 'center',
+            alignItems: 'center',
+          }}
+        >
+          {unlockedTowers.map((tw) => {
+            const selected = s.selectedBuildTower === tw.id;
+            const cost = tw.tiers[0].cost;
+            const affordable = s.credits >= cost;
+            return (
+              <button
+                key={tw.id}
+                className={selected ? 'tower-card tower-card-selected' : 'tower-card'}
+                onClick={() => engine?.selectBuildTower(tw.id)}
+                title={`${tw.name} (${tw.damageType.toUpperCase()}) — ${tw.description} ${tw.erosionNote}`}
+                style={{
+                  minWidth: 96,
+                  padding: '6px 8px',
+                  borderRadius: 8,
+                  background: selected
+                    ? 'rgba(0, 240, 255, 0.28)'
+                    : 'rgba(28, 16, 56, 0.9)',
+                  border: `1px solid ${selected ? '#fff' : tw.color}`,
+                  color: affordable ? '#fff' : '#8b7ca8',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: 3,
+                  boxShadow: selected ? `0 0 18px ${tw.color}` : '0 4px 12px rgba(0,0,0,0.35)',
+                }}
+              >
+                <div style={{ display: 'flex', width: '100%', justifyContent: 'space-between', fontSize: 10 }}>
+                  <span style={{ color: tw.color }}>[{tw.hotkey}]</span>
+                  <span style={{ color: affordable ? '#ffd166' : '#ff2a85', fontWeight: 700 }}>{cost}</span>
+                </div>
+                <TowerIcon towerId={tw.id} color={tw.color} size={26} />
+                <strong style={{ fontSize: 11 }}>{tw.name.split(' ')[0]}</strong>
+                <TargetDomainBadges def={tw} compact />
+              </button>
+            );
+          })}
+
+          {lockedTowers.slice(0, 2).map((tw) => (
+            <button
+              key={tw.id}
+              className="tower-card"
+              onClick={() => s.setMetaModalOpen(true)}
+              title={`${tw.name} — ${tw.unlockHint} (or unlock early for ${tw.unlockShardCost} Shards in META)`}
+              style={{
+                minWidth: 84,
+                padding: '6px 8px',
+                borderRadius: 8,
+                background: 'rgba(20, 12, 38, 0.65)',
+                border: '1px dashed rgba(255,255,255,0.22)',
+                color: '#a695c4',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                gap: 3,
+                opacity: 0.78,
+              }}
+            >
+              <span style={{ fontSize: 9, color: '#ffd166' }}>LOCKED W{tw.unlockWave}</span>
+              <TowerIcon towerId={tw.id} color="#8b7ca8" size={22} />
+              <strong style={{ fontSize: 11 }}>{tw.name.split(' ')[0]}</strong>
+              <TargetDomainBadges def={tw} compact />
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};

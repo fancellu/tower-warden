@@ -1,0 +1,103 @@
+:root {
+  --bg-void: #080412;
+  --panel-bg: rgba(12, 8, 28, 0.78);
+  --panel-border: rgba(0, 240, 255, 0.35);
+  --neon-cyan: #00f0ff;
+  --neon-magenta: #ff2a85;
+  --neon-amber: #ffaa2b;
+  --neon-purple: #a855f7;
+  --neon-mint: #34ffd2;
+  --text-main: #f3e8ff;
+  --text-dim: #a695c4;
+}
+
+* {
+  box-sizing: border-box;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-void);
+  color: var(--text-main);
+  font-family: ui-monospace, 'Cascadia Mono', 'Segoe UI', system-ui, -apple-system, sans-serif;
+}
+
+canvas {
+  display: block;
+  touch-action: none;
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+  min-height: 44px;
+  touch-action: manipulation;
+}
+
+.neon-panel {
+  background: var(--panel-bg);
+  border: 1px solid var(--panel-border);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 0 24px rgba(0, 240, 255, 0.12), inset 0 0 18px rgba(255, 42, 133, 0.08);
+  border-radius: 10px;
+}
+
+.scanline-overlay {
+  pointer-events: none;
+  position: fixed;
+  inset: 0;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0.015) 0px,
+    rgba(255, 255, 255, 0.015) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+  z-index: 4;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(10, 6, 22, 0.5);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 240, 255, 0.35);
+  border-radius: 3px;
+}
+
+@keyframes towerPopPulse {
+  0%, 100% {
+    transform: translateY(-3px) scale(1.04);
+  }
+  50% {
+    transform: translateY(-5px) scale(1.06);
+  }
+}
+
+.tower-card {
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.16s ease, border-color 0.16s ease;
+}
+
+.tower-card:hover {
+  transform: translateY(-4px) scale(1.04);
+}
+
+.tower-card:active {
+  transform: translateY(0px) scale(0.97);
+}
+
+.tower-card-selected {
+  animation: towerPopPulse 1.6s ease-in-out infinite;
+}

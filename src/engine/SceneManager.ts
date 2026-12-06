@@ -1,0 +1,834 @@
+import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import type { SectorDef } from '../data/sectors';
+import {
+  buildCoreBeacon,
+  buildEnemyMesh,
+  buildSkylineBackdrop,
+  buildSpawnPortal,
+  buildTowerMesh,
+} from '../procedural/MeshFactory';
+import {
+  createFluidPoolMaterial,
+  createSlicedSunsetMaterial,
+} from '../procedural/ShaderLibrary';
+import {
+  createCrackedErosionTexture,
+  createNeonGridTexture,
+  createPathChevronTexture,
+  createVaporwaveSkyTexture,
+  createWetAsphaltRoughnessTexture,
+} from '../procedural/TextureFactory';
+import type { EnemyInstance } from '../sim/EnemySystem';
+import { GRID_SIZE, type GridMap } from '../sim/GridMap';
+import type { ResonanceZone } from '../sim/ResonanceSystem';
+import type { TowerAttackVisual, TowerInstance } from '../sim/TowerSystem';
+
+interface ActiveVfx {
+  obj: THREE.Object3D;
+  life: number;
+  maxLife: number;
+  vx?: number;
+  vy?: number;
+  vz?: number;
+}
+
+export class SceneManager {
+  public readonly renderer: THREE.WebGLRenderer;
+  public readonly scene: THREE.Scene;
+  public readonly camera: THREE.PerspectiveCamera;
+  private readonly composer: EffectComposer;
+  private readonly bloomPass: UnrealBloomPass;
+
+  private readonly worldRoot = new THREE.Group();
+  private tileMeshes: THREE.Mesh[] = [];
+  private fluidMeshes: THREE.Mesh[] = [];
+  private wallDamageBars = new Map<number, { group: THREE.Group; fill: THREE.Mesh }>();
+  private spawnPortals: THREE.Group[] = [];
+  private spawnLights: THREE.PointLight[] = [];
+  private towerMeshes = new Map<string, { group: THREE.Group; tier: number }>();
+  private enemyMeshes = new Map<number, THREE.Group>();
+  private activeVfx: ActiveVfx[] = [];
+  private coreBeacon: THREE.Group;
+  private coreLight: THREE.PointLight;
+  private sunsetMesh: THREE.Mesh;
+  private sunsetMat: THREE.ShaderMaterial;
+  private fluidMat: THREE.ShaderMaterial;
+  private rainPoints: THREE.Points;
+  private hoverIndicator: THREE.Mesh;
+  private rangeRing: THREE.Mesh;
+  private gridTex!: THREE.CanvasTexture;
+  private pathTex!: THREE.CanvasTexture;
+  private crackedTex!: THREE.CanvasTexture;
+  private envRT: THREE.WebGLRenderTarget | null = null;
+
+  // Isometric camera rig
+  public camTarget = new THREE.Vector3(GRID_SIZE / 2 - 0.5, 0, GRID_SIZE / 2 - 0.5);
+  public camDistance = 30;
+  public camYaw = Math.PI / 4; // 45 deg isometric
+  private readonly camPitch = Math.atan(1 / Math.SQRT2); // ~35.26 deg true isometric
+
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.25);
+
+  constructor(container: HTMLElement) {
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(container.clientWidth, container.clientHeight);
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    this.scene.background = createVaporwaveSkyTexture('#1a0b3b', '#4d1b7d', '#ff6b9d');
+    this.scene.fog = new THREE.FogExp2('#24124a', 0.0085);
+
+    // Procedural PMREM environment map for Blade Runner wet-asphalt & chrome neon reflections (r187 compatible)
+    this.setupVaporwaveEnvironment();
+
+    // Narrow-FOV isometric perspective camera
+    this.camera = new THREE.PerspectiveCamera(
+      26,
+      container.clientWidth / Math.max(1, container.clientHeight),
+      0.5,
+      200
+    );
+    this.updateCameraTransform();
+
+    // Post-processing pipeline (r187 compatible) with selective Vaporwave bloom (only emissives bloom)
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(container.clientWidth, container.clientHeight),
+      0.42,
+      0.42,
+      0.82
+    );
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(new OutputPass());
+
+    // Balanced Vaporwave × Blade Runner Lighting Rig (off mirror reflection vector)
+    const hemi = new THREE.HemisphereLight('#d6a8ff', '#2b1b59', 1.35);
+    this.scene.add(hemi);
+
+    const sunLight = new THREE.DirectionalLight('#ffd4a8', 1.65);
+    sunLight.position.set(-24, 28, 16);
+    sunLight.castShadow = true;
+    sunLight.shadow.mapSize.set(2048, 2048);
+    sunLight.shadow.camera.near = 2;
+    sunLight.shadow.camera.far = 75;
+    sunLight.shadow.camera.left = -20;
+    sunLight.shadow.camera.right = 20;
+    sunLight.shadow.camera.top = 20;
+    sunLight.shadow.camera.bottom = -20;
+    sunLight.shadow.bias = -0.0008;
+    sunLight.target.position.set(GRID_SIZE / 2 - 0.5, 0, GRID_SIZE / 2 - 0.5);
+    this.scene.add(sunLight);
+    this.scene.add(sunLight.target);
+
+    const rimLight = new THREE.DirectionalLight('#4cf6ff', 1.0);
+    rimLight.position.set(20, 14, -18);
+    this.scene.add(rimLight);
+
+    // Skyline & Vaporwave sliced sunset placed far on the horizon behind the skyline
+    const skyline = buildSkylineBackdrop();
+    skyline.position.set(GRID_SIZE / 2 - 0.5, 0, GRID_SIZE / 2 - 0.5);
+    this.scene.add(skyline);
+
+    this.sunsetMat = createSlicedSunsetMaterial('#ffd166', '#ff006e');
+    this.sunsetMesh = new THREE.Mesh(new THREE.PlaneGeometry(24, 24), this.sunsetMat);
+    this.sunsetMesh.position.set(-42, 22, -42);
+    this.sunsetMesh.lookAt(GRID_SIZE / 2, 1, GRID_SIZE / 2);
+    this.scene.add(this.sunsetMesh);
+
+    // Diagonal Blade Runner neon rain
+    this.rainPoints = this.createRain();
+    this.scene.add(this.rainPoints);
+
+    // Diorama Slab base
+    const slab = new THREE.Mesh(
+      new THREE.BoxGeometry(GRID_SIZE + 0.9, 1.4, GRID_SIZE + 0.9),
+      new THREE.MeshStandardMaterial({ color: '#1b1138', metalness: 0.65, roughness: 0.3 })
+    );
+    slab.position.set(GRID_SIZE / 2 - 0.5, -0.75, GRID_SIZE / 2 - 0.5);
+    slab.receiveShadow = true;
+    this.scene.add(slab);
+
+    const slabTrim = new THREE.Mesh(
+      new THREE.BoxGeometry(GRID_SIZE + 1.05, 0.1, GRID_SIZE + 1.05),
+      new THREE.MeshBasicMaterial({ color: '#1fb8d4' })
+    );
+    slabTrim.position.set(GRID_SIZE / 2 - 0.5, -0.02, GRID_SIZE / 2 - 0.5);
+    this.scene.add(slabTrim);
+
+    this.fluidMat = createFluidPoolMaterial();
+    this.coreBeacon = buildCoreBeacon();
+    this.scene.add(this.coreBeacon);
+
+    this.coreLight = new THREE.PointLight('#00f0ff', 8, 14, 1.6);
+    this.scene.add(this.coreLight);
+
+    // Hover & range indicators
+    this.hoverIndicator = new THREE.Mesh(
+      new THREE.BoxGeometry(0.98, 0.18, 0.98),
+      new THREE.MeshBasicMaterial({
+        color: '#00f0ff',
+        transparent: true,
+        opacity: 0.58,
+      })
+    );
+    this.hoverIndicator.visible = false;
+    this.scene.add(this.hoverIndicator);
+
+    this.rangeRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.93, 1.0, 48),
+      new THREE.MeshBasicMaterial({
+        color: '#4cf6ff',
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.72,
+      })
+    );
+    this.rangeRing.rotation.x = -Math.PI / 2;
+    this.rangeRing.position.y = 0.32;
+    this.rangeRing.visible = false;
+    this.scene.add(this.rangeRing);
+
+    this.scene.add(this.worldRoot);
+  }
+
+  private setupVaporwaveEnvironment(): void {
+    try {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      const envScene = new THREE.Scene();
+      envScene.background = new THREE.Color('#2c1654');
+
+      const panelCyan = new THREE.Mesh(
+        new THREE.PlaneGeometry(18, 10),
+        new THREE.MeshBasicMaterial({ color: '#284b63', side: THREE.DoubleSide })
+      );
+      panelCyan.position.set(12, 8, 12);
+      panelCyan.lookAt(0, 0, 0);
+      envScene.add(panelCyan);
+
+      const panelPink = new THREE.Mesh(
+        new THREE.PlaneGeometry(20, 12),
+        new THREE.MeshBasicMaterial({ color: '#59245e', side: THREE.DoubleSide })
+      );
+      panelPink.position.set(-12, 6, -12);
+      panelPink.lookAt(0, 0, 0);
+      envScene.add(panelPink);
+
+      const panelGold = new THREE.Mesh(
+        new THREE.PlaneGeometry(14, 8),
+        new THREE.MeshBasicMaterial({ color: '#664c24', side: THREE.DoubleSide })
+      );
+      panelGold.position.set(0, 14, -10);
+      panelGold.lookAt(0, 0, 0);
+      envScene.add(panelGold);
+
+      this.envRT = pmrem.fromScene(envScene, 0.04);
+      this.scene.environment = this.envRT.texture;
+      this.scene.environmentIntensity = 0.45;
+      pmrem.dispose();
+    } catch {
+      // Fallback safely if PMREM is unavailable
+    }
+  }
+
+  private createRain(): THREE.Points {
+    const count = 850;
+    const pos = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      pos[i * 3] = Math.random() * 44 - 10;
+      pos[i * 3 + 1] = Math.random() * 24;
+      pos[i * 3 + 2] = Math.random() * 44 - 10;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const mat = new THREE.PointsMaterial({
+      color: '#7ef9ff',
+      size: 0.13,
+      transparent: true,
+      opacity: 0.5,
+    });
+    return new THREE.Points(geo, mat);
+  }
+
+  public loadSector(sector: SectorDef, grid: GridMap): void {
+    for (const m of this.tileMeshes) {
+      this.worldRoot.remove(m);
+      m.geometry.dispose();
+    }
+    for (const f of this.fluidMeshes) {
+      this.worldRoot.remove(f);
+      f.geometry.dispose();
+    }
+    for (const p of this.spawnPortals) {
+      this.worldRoot.remove(p);
+    }
+    for (const bar of this.wallDamageBars.values()) {
+      this.worldRoot.remove(bar.group);
+    }
+    this.wallDamageBars.clear();
+    for (const l of this.spawnLights) {
+      this.worldRoot.remove(l);
+    }
+    for (const entry of this.towerMeshes.values()) {
+      this.worldRoot.remove(entry.group);
+    }
+    for (const grp of this.enemyMeshes.values()) {
+      this.worldRoot.remove(grp);
+    }
+    this.tileMeshes = [];
+    this.fluidMeshes = [];
+    this.spawnPortals = [];
+    this.spawnLights = [];
+    this.towerMeshes.clear();
+    this.enemyMeshes.clear();
+
+    // Bright Vaporwave atmosphere per sector
+    this.scene.background = createVaporwaveSkyTexture(
+      '#1a0b3b',
+      sector.palette.skyGlow,
+      sector.palette.sunBottom
+    );
+    this.scene.fog = new THREE.FogExp2(sector.palette.fogColor, 0.0085);
+    this.sunsetMat.uniforms.uTopColor.value.set(sector.palette.sunTop);
+    this.sunsetMat.uniforms.uBottomColor.value.set(sector.palette.sunBottom);
+
+    this.gridTex = createNeonGridTexture(sector.palette.gridLine, '#dcd2ff');
+    this.pathTex = createPathChevronTexture('#4cf6ff');
+    this.crackedTex = createCrackedErosionTexture();
+    const roughTex = createWetAsphaltRoughnessTexture();
+    const tileGeo = new THREE.BoxGeometry(0.96, 1, 0.96);
+    const fluidGeo = new THREE.PlaneGeometry(0.95, 0.95);
+
+    for (const t of grid.tiles) {
+      const isRoad = t.kind === 'path' || t.kind === 'spawn' || t.kind === 'core';
+      const mat = new THREE.MeshStandardMaterial({
+        map: isRoad ? this.pathTex : this.gridTex,
+        roughnessMap: roughTex,
+        color: '#47357a',
+        roughness: 0.62,
+        metalness: 0.16,
+        emissive: '#1d1440',
+        emissiveIntensity: 0.22,
+      });
+      const mesh = new THREE.Mesh(tileGeo, mat);
+      mesh.position.set(t.x, t.elevation * 0.5, t.z);
+      mesh.scale.y = t.elevation;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      this.worldRoot.add(mesh);
+      this.tileMeshes.push(mesh);
+
+      const fMesh = new THREE.Mesh(fluidGeo, this.fluidMat);
+      fMesh.rotation.x = -Math.PI / 2;
+      fMesh.position.set(t.x, 0.1, t.z);
+      fMesh.visible = false;
+      this.worldRoot.add(fMesh);
+      this.fluidMeshes.push(fMesh);
+    }
+
+    // Spawn Portals & Lights
+    for (const sp of grid.spawns) {
+      const portal = buildSpawnPortal();
+      portal.position.set(sp.x, 0.1, sp.z);
+      this.worldRoot.add(portal);
+      this.spawnPortals.push(portal);
+
+      const spLight = new THREE.PointLight('#ff2a85', 6, 10, 1.6);
+      spLight.position.set(sp.x, 1.6, sp.z);
+      this.worldRoot.add(spLight);
+      this.spawnLights.push(spLight);
+    }
+
+    this.coreBeacon.position.set(grid.corePos.x, 0.2, grid.corePos.z);
+    this.coreLight.position.set(grid.corePos.x, 2.2, grid.corePos.z);
+    this.syncTiles(grid, sector);
+  }
+
+  public syncTiles(grid: GridMap, _sector: SectorDef): void {
+    for (let i = 0; i < grid.tiles.length; i++) {
+      const t = grid.tiles[i];
+      const mesh = this.tileMeshes[i];
+      const fMesh = this.fluidMeshes[i];
+      if (!mesh || !fMesh) continue;
+
+      const mat = mesh.material as THREE.MeshStandardMaterial;
+      const h = Math.max(0.05, t.elevation);
+      mesh.scale.y = h;
+      mesh.position.y = h * 0.5;
+
+      if (t.kind === 'path') {
+        mat.map = this.pathTex;
+        mat.color.set('#241e4d');
+        mat.emissive.set('#233275');
+        mat.emissiveIntensity = 0.38;
+      } else if (t.kind === 'breached') {
+        mat.map = this.pathTex;
+        mat.color.set('#5e0f40');
+        mat.emissive.set('#ff2a85');
+        mat.emissiveIntensity = 1.2;
+      } else if (t.kind === 'wall') {
+        const damaged = t.integrity < 0.995;
+        mat.map = damaged ? this.crackedTex : this.gridTex;
+        mat.color.set('#624ba8');
+        mat.emissive.set(damaged ? '#ff2a85' : '#261754');
+        mat.emissiveIntensity = 0.2 + (1 - t.integrity) * 1.4;
+      } else if (t.kind === 'ridge') {
+        const damaged = t.integrity < 0.995;
+        mat.map = damaged ? this.crackedTex : this.gridTex;
+        mat.color.set('#a8467d');
+        mat.emissive.set(damaged ? '#ff7b29' : t.resinCoat > 0.2 ? '#ff2a85' : '#3a1638');
+        mat.emissiveIntensity = 0.28 + (1 - t.integrity) * 1.3 + (t.resinCoat > 0.2 ? 0.35 : 0);
+      } else if (t.kind === 'spawn') {
+        mat.map = this.pathTex;
+        mat.color.set('#751349');
+        mat.emissive.set('#ff2a85');
+        mat.emissiveIntensity = 1.1;
+      } else if (t.kind === 'core') {
+        mat.map = this.pathTex;
+        mat.color.set('#135875');
+        mat.emissive.set('#00f0ff');
+        mat.emissiveIntensity = 1.1;
+      } else {
+        // Build pads: luminous twilight lavender-indigo
+        mat.map = this.gridTex;
+        mat.color.set('#4c3985');
+        mat.emissive.set('#211547');
+        mat.emissiveIntensity = 0.22;
+      }
+
+      // Digital fluid pool overlay
+      if (t.fluidDepth > 0.12) {
+        fMesh.visible = true;
+        fMesh.position.y = h + Math.min(0.26, t.fluidDepth * 0.09);
+        const s = Math.min(1.0, 0.5 + t.fluidDepth * 0.3);
+        fMesh.scale.set(s, s, 1);
+      } else {
+        fMesh.visible = false;
+      }
+
+      // Floating integrity bar for damaged walls / ridges
+      const showDamageBar =
+        (t.kind === 'wall' || t.kind === 'ridge') && t.integrity < 0.995 && t.integrity > 0;
+      let bar = this.wallDamageBars.get(i);
+      if (showDamageBar) {
+        if (!bar) {
+          const group = new THREE.Group();
+          const bg = new THREE.Mesh(
+            new THREE.PlaneGeometry(0.76, 0.1),
+            new THREE.MeshBasicMaterial({ color: '#0b0518', side: THREE.DoubleSide })
+          );
+          const fill = new THREE.Mesh(
+            new THREE.PlaneGeometry(0.72, 0.07),
+            new THREE.MeshBasicMaterial({ color: '#ff7b29', side: THREE.DoubleSide })
+          );
+          fill.position.z = 0.005;
+          group.add(bg, fill);
+          this.worldRoot.add(group);
+          bar = { group, fill };
+          this.wallDamageBars.set(i, bar);
+        }
+        bar.group.position.set(t.x, h + 0.36, t.z);
+        bar.fill.scale.x = Math.max(0.03, t.integrity);
+        (bar.fill.material as THREE.MeshBasicMaterial).color.set(
+          t.integrity < 0.45 ? '#ff2a85' : '#ffaa2b'
+        );
+      } else if (bar) {
+        this.worldRoot.remove(bar.group);
+        this.wallDamageBars.delete(i);
+      }
+    }
+    grid.dirtyVisuals = false;
+  }
+
+  public syncTowers(towers: TowerInstance[], grid: GridMap, time: number): void {
+    const aliveIds = new Set<string>();
+    for (const tw of towers) {
+      aliveIds.add(tw.id);
+      let entry = this.towerMeshes.get(tw.id);
+      if (!entry || entry.tier !== tw.tier) {
+        if (entry) this.worldRoot.remove(entry.group);
+        const grp = buildTowerMesh(tw.def, tw.tier);
+        const tile = grid.get(tw.x, tw.z);
+        const baseY = tw.def.id === 'hardlight' ? 0.08 : (tile?.elevation ?? 0.25);
+        grp.position.set(tw.x, baseY, tw.z);
+        this.worldRoot.add(grp);
+        entry = { group: grp, tier: tw.tier };
+        this.towerMeshes.set(tw.id, entry);
+      }
+
+      const turret = entry.group.getObjectByName('turretHead');
+      if (turret && tw.def.id !== 'hardlight') {
+        turret.rotation.y = tw.turretAngle;
+      }
+
+      const shield = entry.group.getObjectByName('hardlightShield') as THREE.Mesh | undefined;
+      if (shield) {
+        const tile = grid.get(tw.x, tw.z);
+        const hpRatio = tile && tile.barrierMaxHp > 0 ? tile.barrierHp / tile.barrierMaxHp : 0;
+        shield.visible = hpRatio > 0.01;
+        const smat = shield.material as THREE.ShaderMaterial;
+        smat.uniforms.uTime.value = time;
+        smat.uniforms.uIntegrity.value = hpRatio;
+      }
+
+      const scaffold = entry.group.getObjectByName('holoScaffold') as THREE.Mesh | undefined;
+      if (scaffold) {
+        const smat = scaffold.material as THREE.MeshBasicMaterial;
+        if (tw.buildAnimTimer > 0) {
+          scaffold.visible = true;
+          smat.opacity = Math.min(0.85, tw.buildAnimTimer);
+          scaffold.rotation.y += 0.08;
+        } else {
+          scaffold.visible = false;
+        }
+      }
+
+      entry.group.scale.y = tw.disabledTimer > 0 ? 0.88 + Math.sin(time * 24) * 0.04 : 1;
+    }
+
+    for (const [id, entry] of this.towerMeshes.entries()) {
+      if (!aliveIds.has(id)) {
+        this.worldRoot.remove(entry.group);
+        this.towerMeshes.delete(id);
+      }
+    }
+  }
+
+  public syncEnemies(enemies: EnemyInstance[], time: number): void {
+    const aliveIds = new Set<number>();
+    for (const e of enemies) {
+      aliveIds.add(e.id);
+      let grp = this.enemyMeshes.get(e.id);
+      if (!grp) {
+        grp = buildEnemyMesh(e.def);
+        this.worldRoot.add(grp);
+        this.enemyMeshes.set(e.id, grp);
+      }
+
+      const bob = e.def.domain === 'air' ? Math.sin(time * 4 + e.id) * 0.14 : 0;
+      const worldY = e.y + bob;
+      grp.position.set(e.x, worldY, e.z);
+      if (e.vx !== 0 || e.vz !== 0) {
+        grp.rotation.y = Math.atan2(e.vx, e.vz);
+      }
+
+      if (e.def.domain === 'air') {
+        const dropHeight = Math.max(0.2, worldY - 0.28);
+        const airShadow = grp.getObjectByName('airShadow');
+        const airTether = grp.getObjectByName('airTether');
+        if (airShadow) airShadow.position.y = -dropHeight;
+        if (airTether) {
+          airTether.position.y = -dropHeight * 0.5;
+          airTether.scale.y = dropHeight;
+        }
+      }
+
+      const bodyMesh = grp.children[0] as THREE.Mesh;
+      if (bodyMesh && bodyMesh.material instanceof THREE.MeshStandardMaterial) {
+        bodyMesh.material.opacity = e.cloaked && e.revealedTimer <= 0 ? 0.22 : 1.0;
+        bodyMesh.material.emissiveIntensity = e.def.isBoss ? 1.85 : 1.35;
+        if (e.freezeTimer > 0) {
+          bodyMesh.material.emissive.set('#4cf6ff');
+        } else if (e.burnTimer > 0) {
+          bodyMesh.material.emissive.set('#ff8b38');
+        } else if (e.poisonTimer > 0) {
+          bodyMesh.material.emissive.set('#34ffd2');
+        } else {
+          bodyMesh.material.emissive.set(e.def.emissive);
+        }
+      }
+
+      const hpBg = grp.getObjectByName('hpBg');
+      const hpFill = grp.getObjectByName('hpFill') as THREE.Mesh | undefined;
+      if (hpBg && hpFill) {
+        hpBg.quaternion.copy(this.camera.quaternion);
+        hpFill.quaternion.copy(this.camera.quaternion);
+        const pct = Math.max(0.02, e.hp / e.maxHp);
+        hpFill.scale.x = pct;
+      }
+    }
+
+    for (const [id, grp] of this.enemyMeshes.entries()) {
+      if (!aliveIds.has(id)) {
+        this.worldRoot.remove(grp);
+        this.enemyMeshes.delete(id);
+      }
+    }
+  }
+
+  /**
+   * Renders attack VFX as glowing 3D cylinders & impact flash spheres so UnrealBloomPass lights them up.
+   */
+  public spawnAttackVisuals(visuals: TowerAttackVisual[]): void {
+    const up = new THREE.Vector3(0, 1, 0);
+    for (const v of visuals) {
+      if (v.kind === 'aoe_ring') {
+        const pt = v.points[v.points.length - 1];
+        const ring = new THREE.Mesh(
+          new THREE.RingGeometry(0.18, v.radius ?? 1.5, 28),
+          new THREE.MeshBasicMaterial({
+            color: v.color,
+            side: THREE.DoubleSide,
+            transparent: true,
+            opacity: 0.9,
+          })
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.set(pt.x, 0.26, pt.z);
+        this.worldRoot.add(ring);
+        this.activeVfx.push({ obj: ring, life: 0.3, maxLife: 0.3 });
+      }
+
+      if (v.points.length >= 2) {
+        const hdrColor = new THREE.Color(v.color).multiplyScalar(1.8);
+        for (let i = 0; i < v.points.length - 1; i++) {
+          const a = new THREE.Vector3(v.points[i].x, v.points[i].y, v.points[i].z);
+          const b = new THREE.Vector3(v.points[i + 1].x, v.points[i + 1].y, v.points[i + 1].z);
+          const dir = new THREE.Vector3().subVectors(b, a);
+          const len = dir.length();
+          if (len < 0.05) continue;
+
+          const radius = v.kind === 'chain' ? 0.045 : 0.06;
+          const beam = new THREE.Mesh(
+            new THREE.CylinderGeometry(radius, radius, len, 6),
+            new THREE.MeshBasicMaterial({
+              color: hdrColor,
+              transparent: true,
+              opacity: 0.95,
+            })
+          );
+          beam.position.copy(a).addScaledVector(dir, 0.5);
+          beam.quaternion.setFromUnitVectors(up, dir.normalize());
+          this.worldRoot.add(beam);
+          this.activeVfx.push({ obj: beam, life: 0.18, maxLife: 0.18 });
+        }
+
+        const end = v.points[v.points.length - 1];
+        const flash = new THREE.Mesh(
+          new THREE.SphereGeometry(0.22, 8, 8),
+          new THREE.MeshBasicMaterial({
+            color: hdrColor,
+            transparent: true,
+            opacity: 0.9,
+          })
+        );
+        flash.position.set(end.x, end.y, end.z);
+        this.worldRoot.add(flash);
+        this.activeVfx.push({ obj: flash, life: 0.2, maxLife: 0.2 });
+      }
+    }
+  }
+
+  public spawnErosionSparks(x: number, z: number, breach = false): void {
+    const count = breach ? 14 : 3;
+    const colors = ['#ff2a85', '#ffd166', '#4cf6ff'];
+    for (let i = 0; i < count; i++) {
+      const col = new THREE.Color(colors[i % colors.length]).multiplyScalar(1.9);
+      const size = breach ? 0.14 : 0.095;
+      const spark = new THREE.Mesh(
+        new THREE.OctahedronGeometry(size, 0),
+        new THREE.MeshBasicMaterial({
+          color: col,
+          transparent: true,
+          opacity: 0.95,
+        })
+      );
+      spark.position.set(
+        x + (Math.random() - 0.5) * 0.65,
+        0.55 + Math.random() * 0.25,
+        z + (Math.random() - 0.5) * 0.65
+      );
+      this.worldRoot.add(spark);
+      const life = breach ? 0.7 : 0.45;
+      this.activeVfx.push({
+        obj: spark,
+        life,
+        maxLife: life,
+        vx: (Math.random() - 0.5) * (breach ? 2.4 : 0.9),
+        vy: (breach ? 2.6 : 1.5) + Math.random() * 0.9,
+        vz: (Math.random() - 0.5) * (breach ? 2.4 : 0.9),
+      });
+    }
+  }
+
+  public updateEffects(dt: number, time: number, zone: ResonanceZone): void {
+    this.sunsetMat.uniforms.uTime.value = time;
+    this.fluidMat.uniforms.uTime.value = time;
+
+    // Bloom & atmosphere shift per Resonance Zone
+    if (zone === 'dark') {
+      this.bloomPass.strength = 0.5;
+      this.sunsetMat.uniforms.uTopColor.value.set('#ff2a85');
+    } else if (zone === 'light') {
+      this.bloomPass.strength = 0.52;
+      this.sunsetMat.uniforms.uTopColor.value.set('#ffe270');
+    } else {
+      this.bloomPass.strength = 0.42;
+    }
+
+    const crystal = this.coreBeacon.getObjectByName('coreCrystal');
+    const ring = this.coreBeacon.getObjectByName('coreRing');
+    if (crystal) {
+      crystal.rotation.y = time * 1.4;
+      crystal.position.y = 1.05 + Math.sin(time * 2.4) * 0.08;
+    }
+    if (ring) {
+      ring.rotation.z = time * 1.1;
+    }
+
+    for (const sp of this.spawnPortals) {
+      const sr = sp.getObjectByName('spawnRing');
+      if (sr) sr.rotation.z = -time * 1.5;
+    }
+
+    for (const bar of this.wallDamageBars.values()) {
+      bar.group.quaternion.copy(this.camera.quaternion);
+    }
+
+    // Rain animation
+    const posAttr = this.rainPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
+    for (let i = 0; i < posAttr.count; i++) {
+      let y = posAttr.getY(i) - dt * 16;
+      let x = posAttr.getX(i) - dt * 2.5;
+      if (y < 0) {
+        y = 24;
+        x = Math.random() * 44 - 10;
+      }
+      posAttr.setXY(i, x, y);
+    }
+    posAttr.needsUpdate = true;
+
+    // Fade transient VFX
+    const alive: ActiveVfx[] = [];
+    for (const fx of this.activeVfx) {
+      fx.life -= dt;
+      if (fx.life <= 0) {
+        this.worldRoot.remove(fx.obj);
+      } else {
+        const ratio = fx.life / fx.maxLife;
+        if (fx.vx !== undefined && fx.vy !== undefined && fx.vz !== undefined) {
+          fx.obj.position.x += fx.vx * dt;
+          fx.obj.position.y += fx.vy * dt;
+          fx.obj.position.z += fx.vz * dt;
+          fx.obj.rotation.y += dt * 8;
+          fx.obj.scale.setScalar(0.5 + 0.5 * ratio);
+        }
+        if (fx.obj instanceof THREE.Mesh) {
+          (fx.obj.material as THREE.Material).opacity = ratio;
+        }
+        alive.push(fx);
+      }
+    }
+    this.activeVfx = alive;
+  }
+
+  public setHoverTile(x: number | null, z: number | null, valid: boolean, range?: number): void {
+    if (x === null || z === null) {
+      this.hoverIndicator.visible = false;
+      if (!range) this.rangeRing.visible = false;
+      return;
+    }
+    this.hoverIndicator.visible = true;
+    this.hoverIndicator.position.set(x, 0.35, z);
+    (this.hoverIndicator.material as THREE.MeshBasicMaterial).color.set(
+      valid ? '#4cf6ff' : '#ff2a85'
+    );
+    if (range && range > 0) {
+      this.rangeRing.visible = true;
+      this.rangeRing.position.set(x, 0.32, z);
+      this.rangeRing.scale.set(range, range, 1);
+    } else {
+      this.rangeRing.visible = false;
+    }
+  }
+
+  public showSelectedRange(x: number | null, z: number | null, range: number): void {
+    if (x === null || z === null) {
+      this.rangeRing.visible = false;
+      return;
+    }
+    this.rangeRing.visible = true;
+    this.rangeRing.position.set(x, 0.32, z);
+    this.rangeRing.scale.set(range, range, 1);
+  }
+
+  public screenToGrid(clientX: number, clientY: number): { x: number; z: number } | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1
+    );
+    this.raycaster.setFromCamera(ndc, this.camera);
+    const hit = new THREE.Vector3();
+    if (!this.raycaster.ray.intersectPlane(this.groundPlane, hit)) return null;
+    const gx = Math.round(hit.x);
+    const gz = Math.round(hit.z);
+    if (gx < 0 || gz < 0 || gx >= GRID_SIZE || gz >= GRID_SIZE) return null;
+    return { x: gx, z: gz };
+  }
+
+  public updateCameraTransform(): void {
+    const horiz = Math.cos(this.camPitch) * this.camDistance;
+    const vert = Math.sin(this.camPitch) * this.camDistance;
+    this.camera.position.set(
+      this.camTarget.x + Math.cos(this.camYaw) * horiz,
+      this.camTarget.y + vert,
+      this.camTarget.z + Math.sin(this.camYaw) * horiz
+    );
+    this.camera.lookAt(this.camTarget);
+  }
+
+  public panByScreenDelta(dx: number, dy: number): void {
+    const scale = this.camDistance * 0.0014;
+    const forwardX = -Math.cos(this.camYaw);
+    const forwardZ = -Math.sin(this.camYaw);
+    const rightX = -Math.sin(this.camYaw);
+    const rightZ = Math.cos(this.camYaw);
+
+    this.camTarget.x += (rightX * -dx + forwardX * dy) * scale;
+    this.camTarget.z += (rightZ * -dx + forwardZ * dy) * scale;
+    this.camTarget.x = Math.max(0, Math.min(GRID_SIZE - 1, this.camTarget.x));
+    this.camTarget.z = Math.max(0, Math.min(GRID_SIZE - 1, this.camTarget.z));
+    this.updateCameraTransform();
+  }
+
+  public zoomBy(delta: number): void {
+    this.camDistance = Math.max(14, Math.min(46, this.camDistance + delta));
+    this.updateCameraTransform();
+  }
+
+  public rotateYaw(deltaRadians: number): void {
+    this.camYaw += deltaRadians;
+    this.updateCameraTransform();
+  }
+
+  public resize(width: number, height: number): void {
+    this.camera.aspect = width / Math.max(1, height);
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(width, height);
+    this.composer.setSize(width, height);
+    this.bloomPass.resolution.set(width, height);
+  }
+
+  public render(): void {
+    this.composer.render();
+  }
+
+  public dispose(): void {
+    this.envRT?.dispose();
+    this.composer.dispose();
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
+  }
+}
