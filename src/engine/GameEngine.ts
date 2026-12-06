@@ -57,6 +57,8 @@ export class GameEngine {
   private rafId: number | null = null;
   private lastTimestamp = 0;
   private elapsedTime = 0;
+  /** Game-clock time (stops when paused, runs 2x at 2X speed): drives enemy idle animation. */
+  private simElapsedTime = 0;
   private uiSyncAccum = 0;
   private lastSyncedMetaVersion = -1;
 
@@ -442,6 +444,7 @@ export class GameEngine {
     const simDt = this.paused || this.outcome !== 'playing' ? 0 : rawDt * this.gameSpeed;
 
     if (simDt > 0) {
+      this.simElapsedTime += simDt;
       this.stepSimulation(simDt);
     }
 
@@ -450,7 +453,7 @@ export class GameEngine {
       this.sceneMgr.syncTiles(this.grid, this.sector);
     }
     this.sceneMgr.syncTowers(this.towers.towers, this.grid, this.elapsedTime);
-    this.sceneMgr.syncEnemies(this.enemies.enemies, this.elapsedTime);
+    this.sceneMgr.syncEnemies(this.enemies.enemies, this.simElapsedTime);
     this.sceneMgr.updateEffects(rawDt, this.elapsedTime, this.resonance.getZone());
     this.sceneMgr.render();
 

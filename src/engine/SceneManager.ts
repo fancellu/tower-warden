@@ -5,6 +5,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import type { SectorDef } from '../data/sectors';
 import {
+  animateEnemyMesh,
   buildCoreBeacon,
   buildEnemyMesh,
   buildSkylineBackdrop,
@@ -93,6 +94,7 @@ export class SceneManager {
   private readonly camPitch = Math.atan(1 / Math.SQRT2); // ~35.26 deg true isometric
 
   private readonly raycaster = new THREE.Raycaster();
+  private readonly tmpQuat = new THREE.Quaternion();
   private readonly groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -0.25);
 
   constructor(container: HTMLElement) {
@@ -593,26 +595,38 @@ export class SceneManager {
         }
       }
 
-      const bodyMesh = grp.children[0] as THREE.Mesh;
-      if (bodyMesh && bodyMesh.material instanceof THREE.MeshStandardMaterial) {
-        bodyMesh.material.opacity = e.cloaked && e.revealedTimer <= 0 ? 0.22 : 1.0;
-        bodyMesh.material.emissiveIntensity = e.def.isBoss ? 1.85 : 1.35;
-        if (e.freezeTimer > 0) {
-          bodyMesh.material.emissive.set('#4cf6ff');
-        } else if (e.burnTimer > 0) {
-          bodyMesh.material.emissive.set('#ff8b38');
-        } else if (e.poisonTimer > 0) {
-          bodyMesh.material.emissive.set('#34ffd2');
+      // Frozen enemies hold their pose; everyone else idles out of phase with their neighbours
+      if (e.freezeTimer <= 0) animateEnemyMesh(grp, time + e.id * 0.37);
+
+      const body = grp.children[0];
+      const mainMat = body.userData.mainMat as THREE.MeshStandardMaterial | undefined;
+      if (mainMat) {
+        const statusTint = e.freezeTimer > 0 ? '#4cf6ff' : e.burnTimer > 0 ? '#ff8b38' : e.poisonTimer > 0 ? '#34ffd2' : null;
+        if (statusTint) {
+          mainMat.emissive.set(statusTint);
+          mainMat.emissiveIntensity = 1.1;
         } else {
-          bodyMesh.material.emissive.set(e.def.emissive);
+          mainMat.emissive.copy(body.userData.baseEmissive as THREE.Color);
+          mainMat.emissiveIntensity = body.userData.baseEmissiveIntensity as number;
         }
+      }
+
+      const fade = e.cloaked && e.revealedTimer <= 0 ? 0.22 : 1.0;
+      if (grp.userData.fade !== fade) {
+        grp.userData.fade = fade;
+        body.traverse((obj) => {
+          const m = (obj as THREE.Mesh).material as THREE.Material | undefined;
+          if (m && m.userData.baseOpacity !== undefined) m.opacity = m.userData.baseOpacity * fade;
+        });
       }
 
       const hpBg = grp.getObjectByName('hpBg');
       const hpFill = grp.getObjectByName('hpFill') as THREE.Mesh | undefined;
       if (hpBg && hpFill) {
-        hpBg.quaternion.copy(this.camera.quaternion);
-        hpFill.quaternion.copy(this.camera.quaternion);
+        // Bars are children of the heading-rotated group: undo its yaw so they face the camera
+        this.tmpQuat.copy(grp.quaternion).invert().multiply(this.camera.quaternion);
+        hpBg.quaternion.copy(this.tmpQuat);
+        hpFill.quaternion.copy(this.tmpQuat);
         const pct = Math.max(0.02, e.hp / e.maxHp);
         hpFill.scale.x = pct;
       }
