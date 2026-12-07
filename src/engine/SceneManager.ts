@@ -581,7 +581,7 @@ export class SceneManager {
         }
         const grp = buildTowerMesh(tw.def, tw.tier);
         const tile = grid.get(tw.x, tw.z);
-        const baseY = tw.def.id === 'hardlight' ? 0.08 : (tile?.elevation ?? 0.25);
+        const baseY = tw.def.placeOnPath ? 0.08 : (tile?.elevation ?? 0.25);
         grp.position.set(tw.x, baseY, tw.z);
         this.worldRoot.add(grp);
         entry = { group: grp, tier: tw.tier };
@@ -589,9 +589,12 @@ export class SceneManager {
       }
 
       const turret = entry.group.getObjectByName('turretHead');
-      if (turret && tw.def.id !== 'hardlight') {
+      if (turret && tw.def.id !== 'hardlight' && tw.def.id !== 'mobius' && tw.def.id !== 'chrono') {
         turret.rotation.y = tw.turretAngle;
       }
+      // Evolved towers idle-animate (EMP-disabled ones freeze)
+      const animate = entry.group.userData.animate as ((t: number) => void) | undefined;
+      if (animate && tw.disabledTimer <= 0) animate(time + tw.x * 0.31 + tw.z * 0.17);
 
       const shield = entry.group.getObjectByName('hardlightShield') as THREE.Mesh | undefined;
       if (shield) {

@@ -132,6 +132,11 @@ export const HowToPlayModal: React.FC = () => {
               Active &amp; 4 Passive slots, sell chips (85% Shard refund) to pivot, or{' '}
               <strong>merge compatible chips</strong> into Evolved Modules.
             </p>
+            <p style={{ margin: '6px 0 0', fontSize: 12, color: '#f3e8ff', lineHeight: 1.45 }}>
+              <strong style={{ color: '#ffd166' }}>Tower Fusion:</strong> two max-tier (T3) towers side by
+              side can <strong>FUSE</strong> into one of 8 evolutions (e.g. Napalm + Tesla = Plasma
+              Railgun). Select a T3 tower to see what it can become.
+            </p>
           </div>
         </div>
 

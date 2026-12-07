@@ -1,11 +1,22 @@
 import { create } from 'zustand';
-import type { TargetPriority, TowerId } from '../data/towers';
+import type { AnyTowerId, EvolvedTowerId, TargetPriority, TowerId } from '../data/towers';
 import type { MetaSaveState } from '../sim/MetaSystem';
 import type { ResonanceZone } from '../sim/ResonanceSystem';
 
+export interface FusionOptionSnapshot {
+  result: EvolvedTowerId;
+  partner: TowerId;
+  cost: number;
+  /** An adjacent max-tier partner ready to fuse with, if any. */
+  partnerTowerId: string | null;
+  status: 'ready' | 'needs_tier' | 'needs_partner';
+}
+
 export interface SelectedTowerSnapshot {
   id: string;
-  towerId: TowerId;
+  towerId: AnyTowerId;
+  evolved: boolean;
+  fusions: FusionOptionSnapshot[];
   name: string;
   tier: 0 | 1 | 2;
   x: number;

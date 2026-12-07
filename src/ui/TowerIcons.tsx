@@ -1,8 +1,8 @@
 import React from 'react';
-import type { TowerDef, TowerId } from '../data/towers';
+import type { AnyTowerId, TowerDef } from '../data/towers';
 
 interface TowerIconProps {
-  towerId: TowerId;
+  towerId: AnyTowerId;
   color: string;
   size?: number;
 }
@@ -85,6 +85,86 @@ export const TowerIcon: React.FC<TowerIconProps> = ({ towerId, color, size = 26 
         <ellipse cx="16" cy="16" rx="11" ry="6.5" transform="rotate(-25 16 16)" />
         <ellipse cx="16" cy="16" rx="11" ry="6.5" transform="rotate(25 16 16)" />
         <circle cx="16" cy="16" r="3.2" fill={color} />
+      </svg>
+    );
+  }
+  // ---- Evolved (fusion) towers
+  if (towerId === 'cryoarc') {
+    // Snowflake struck through by a bolt
+    return (
+      <svg {...common}>
+        <path d="M16 3v26M5 9.5l22 13M27 9.5L5 22.5" strokeOpacity="0.55" />
+        <polygon points="18,5 11,17 16,17 14,27 21,14 16.5,14" fill={`${color}55`} />
+      </svg>
+    );
+  }
+  if (towerId === 'thermocline') {
+    // Half flame, half ice crystal
+    return (
+      <svg {...common}>
+        <path d="M16 4c-2.5 4-6 6.5-6 11.5A6 6 0 0 0 16 21.5z" fill="#ff7b2955" stroke="#ff7b29" />
+        <path d="M16 4l5 6-5 11.5" fill="#9ef9ff44" stroke="#9ef9ff" />
+        <path d="M9 26h14" />
+      </svg>
+    );
+  }
+  if (towerId === 'railgun') {
+    // Twin rails with a plasma slug
+    return (
+      <svg {...common}>
+        <path d="M4 12h20M4 20h20" />
+        <circle cx="25.5" cy="16" r="3" fill={color} />
+        <path d="M6 16h14" strokeDasharray="2 2.5" />
+      </svg>
+    );
+  }
+  if (towerId === 'foundry') {
+    // Crucible pouring molten droplets
+    return (
+      <svg {...common}>
+        <path d="M6 8h18l-3 9H9z" fill={`${color}33`} />
+        <path d="M22 13c2 1 3 3 3 5" />
+        <circle cx="25" cy="22" r="1.8" fill={color} stroke="none" />
+        <circle cx="23" cy="27" r="1.3" fill={color} stroke="none" />
+        <path d="M7 27h12" />
+      </svg>
+    );
+  }
+  if (towerId === 'botnet') {
+    // Linked infected nodes
+    return (
+      <svg {...common}>
+        <path d="M16 9L7 22M16 9l9 13M7 22h18" strokeOpacity="0.7" />
+        <circle cx="16" cy="8" r="3.5" fill={`${color}55`} />
+        <circle cx="7" cy="23" r="3" fill={`${color}55`} />
+        <circle cx="25" cy="23" r="3" fill={`${color}55`} />
+      </svg>
+    );
+  }
+  if (towerId === 'mobius') {
+    // Mobius loop
+    return (
+      <svg {...common}>
+        <path d="M16 16c-3-4.5-5.5-6-8.5-6a6 6 0 0 0 0 12c3 0 5.5-1.5 8.5-6s5.5-6 8.5-6a6 6 0 0 1 0 12c-3 0-5.5-1.5-8.5-6z" fill={`${color}22`} />
+      </svg>
+    );
+  }
+  if (towerId === 'chrono') {
+    // Hourglass inside a clock ring
+    return (
+      <svg {...common}>
+        <circle cx="16" cy="16" r="12" strokeOpacity="0.6" />
+        <path d="M11 9h10l-5 7 5 7H11l5-7z" fill={`${color}33`} />
+      </svg>
+    );
+  }
+  if (towerId === 'helios') {
+    // Sun with a downward strike beam
+    return (
+      <svg {...common}>
+        <circle cx="16" cy="10" r="4.5" fill={`${color}55`} />
+        <path d="M16 2v1.5M8 10H6.5M25.5 10H24M10.3 4.3l1 1M21.7 4.3l-1 1" />
+        <path d="M16 15v10M11 28h10" strokeWidth="2.6" />
       </svg>
     );
   }

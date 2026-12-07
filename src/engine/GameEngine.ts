@@ -1,6 +1,8 @@
 import { META_MODULES } from '../data/metaModules';
 import { SECTORS, type SectorDef } from '../data/sectors';
 import {
+  EVOLVED_TOWER_DEFS,
+  fusionsFor,
   TARGET_PRIORITY_ORDER,
   TOWER_DEFS,
   TOWER_LIST,
@@ -17,6 +19,7 @@ import { TowerSystem } from '../sim/TowerSystem';
 import { WaveDirector } from '../sim/WaveDirector';
 import {
   useGameStore,
+  type FusionOptionSnapshot,
   type SectorRewards,
   type SelectedEnemySnapshot,
   type SelectedTileSnapshot,
@@ -344,6 +347,12 @@ export class GameEngine {
       this.audio.playBuild();
       const tw = this.towers.towers.find((t) => t.id === this.selectedTowerId);
       if (tw) this.sceneMgr.showSelectedRange(tw.x, tw.z, this.towers.getEffectiveRange(tw));
+      if (tw && tw.tier === 2) {
+        const partners = fusionsFor(tw.def.id).map((f) => TOWER_DEFS[f.partner].name.split(' ')[0]);
+        if (partners.length > 0) {
+          this.setAlert(`MAX TIER — place a T3 ${partners.join(' / ')} next to it to FUSE an evolution`, 4.5);
+        }
+      }
       this.syncHudImmediate();
     } else {
       this.setAlert('Max tier reached or insufficient Credits', 2.0);
@@ -361,6 +370,38 @@ export class GameEngine {
       this.audio.playUiClick();
       this.syncHudImmediate();
     }
+  }
+
+  /** Fuses the selected tower with an adjacent max-tier partner into their evolution. */
+  public fuseSelectedTower(partnerTowerId: string): void {
+    if (this.outcome !== 'playing' || !this.selectedTowerId) return;
+    const a = this.towers.towers.find((t) => t.id === this.selectedTowerId);
+    const b = this.towers.towers.find((t) => t.id === partnerTowerId);
+    if (!a || !b) return;
+    const pos = (t: { x: number; z: number }) => ({ x: t.x, y: this.grid.get(t.x, t.z)?.elevation ?? 0.25, z: t.z });
+    const aPos = pos(a);
+    const bPos = pos(b);
+
+    const res = this.towers.fuseTowers(a.id, b.id, this.grid, this.credits);
+    if (!res.tower) {
+      this.setAlert(res.reason ?? 'Fusion failed', 2.4);
+      this.syncHudImmediate();
+      return;
+    }
+    this.credits -= res.cost;
+    this.resonance.onTowerSpent(res.cost);
+    if (this.grid.dirtyFlow) this.flow.recompute(this.grid);
+
+    const tw = res.tower;
+    const def = EVOLVED_TOWER_DEFS[tw.def.id as keyof typeof EVOLVED_TOWER_DEFS];
+    this.selectedTowerId = tw.id;
+    this.sceneMgr.showSelectedRange(tw.x, tw.z, this.towers.getEffectiveRange(tw));
+    const host = tw.x === aPos.x && tw.z === aPos.z ? aPos : bPos;
+    const donor = host === aPos ? bPos : aPos;
+    this.powerFx.fusion(donor, host, a.def.color, b.def.color, def.color);
+    this.audio.playPower('fusion');
+    this.setAlert(`FUSION COMPLETE // ${def.name.toUpperCase()}`, 4.0);
+    this.syncHudImmediate();
   }
 
   public cycleSelectedPriority(): void {
@@ -663,10 +704,15 @@ export class GameEngine {
           radius: 1.8,
         },
       ]);
-    });
+    }, this.resonance.value);
     if (this.towers.recentVisuals.length > 0) {
-      this.sceneMgr.spawnAttackVisuals(this.towers.recentVisuals);
-      this.audio.playAttack(this.towers.recentVisuals[0].damageType);
+      // Evolved-tower visuals are drawn by PowerEffects; the rest by SceneManager
+      const basic = this.towers.recentVisuals.filter((v) => !this.powerFx.towerVisual(v));
+      if (basic.length > 0) this.sceneMgr.spawnAttackVisuals(basic);
+      const first = this.towers.recentVisuals[0];
+      if (first.kind === 'rail' || first.kind === 'orbital') this.audio.playPower('orbital_small');
+      else if (first.kind === 'timestop') this.audio.playPower('timestop');
+      else this.audio.playAttack(first.damageType);
       this.towers.recentVisuals = [];
     }
 
@@ -711,9 +757,22 @@ export class GameEngine {
       if (tw) {
         const stats = this.towers.getStats(tw);
         const tile = this.grid.get(tw.x, tw.z);
+        const neighbours = this.towers.neighbours(tw);
+        const fusions: FusionOptionSnapshot[] = fusionsFor(tw.def.id).map(({ recipe, partner }) => {
+          const mate = neighbours.find((n) => n.def.id === partner && n.tier === 2);
+          return {
+            result: recipe.result,
+            partner,
+            cost: recipe.cost,
+            partnerTowerId: mate?.id ?? null,
+            status: tw.tier < 2 ? 'needs_tier' : mate ? 'ready' : 'needs_partner',
+          };
+        });
         selectedTower = {
           id: tw.id,
           towerId: tw.def.id,
+          evolved: Boolean(tw.def.evolvedFrom),
+          fusions,
           name: tw.def.name,
           tier: tw.tier,
           x: tw.x,

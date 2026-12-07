@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { TowerAttackVisual } from '../sim/TowerSystem';
 import type { ActiveVfx, SceneManager } from './SceneManager';
 
 /** A world-space point an effect aims at (enemy chest height, tower top, tile top). */
@@ -122,9 +123,11 @@ export class PowerEffects {
     }
     this.burst(x, 0.5, z, 20, [colors.outer, colors.core], { speed: 5.5, up: 4, life: 0.9, size: 0.09 });
 
-    this.scene.addShake(0.5 * power);
-    this.scene.flashScreen(colors.outer, 0.28 * power);
-    this.scene.kickBloom(0.6 * power);
+    // Player-fired strikes flash the screen; the Helios Array's frequent mini-strikes stay local
+    const major = power >= 0.8;
+    this.scene.addShake(major ? 0.5 * power : 0.08);
+    if (major) this.scene.flashScreen(colors.outer, 0.28 * power);
+    this.scene.kickBloom(major ? 0.6 * power : 0.15);
   }
 
   /** Solar Lance adds crackling arcs across its zone (it deals electricity as well as fire). */
@@ -368,6 +371,179 @@ export class PowerEffects {
         life: 1.3,
         spin: 10,
       });
+    }
+  }
+
+  // ---------------------------------------------------------------- fusion & evolved towers
+
+  /**
+   * Tower fusion: the donor tower streams its energy into the host, both flare, then the
+   * evolution ignites with a column of light and a shockwave.
+   */
+  public fusion(donor: FxPoint, host: FxPoint, donorColor: string, hostColor: string, resultColor: string): void {
+    const a = new THREE.Vector3(donor.x, donor.y + 0.8, donor.z);
+    const b = new THREE.Vector3(host.x, host.y + 0.8, host.z);
+    this.towerRing(donor, donorColor, 0);
+    this.towerRing(host, hostColor, 0);
+    this.beamBetween(a, b, 0.12, donorColor, 0.55, 0.05);
+    this.beamBetween(a, b, 0.05, '#ffffff', 0.45, 0.1);
+    for (let i = 0; i < 14; i++) {
+      const t = i / 13;
+      const p = a.clone().lerp(b, t);
+      this.spark(p.x, p.y + Math.sin(Math.PI * t) * 0.5, p.z, i % 2 ? donorColor : hostColor, {
+        vx: 0,
+        vy: 0.6,
+        vz: 0,
+        size: 0.07,
+        life: 0.4,
+        delay: t * 0.45,
+      });
+    }
+    this.flash(donor.x, donor.y + 0.8, donor.z, 0.2, 0.8, donorColor, 0.4, { k: 2.6 });
+
+    const ignite = 0.5;
+    this.flash(host.x, host.y + 0.9, host.z, 0.3, 1.8, '#ffffff', 0.3, { k: 3, delay: ignite });
+    this.flash(host.x, host.y + 0.9, host.z, 0.3, 2.6, resultColor, 0.6, { k: 2.4, delay: ignite });
+    this.column(host.x, host.z, 0.7, 9, resultColor, 0.9, { k: 2.4, opacity: 0.8, narrowTo: 0.04, y0: host.y, delay: ignite });
+    this.ring(host.x, host.y + 0.05, host.z, 0.3, 3.0, resultColor, 0.7, { k: 2.6, delay: ignite });
+    this.ring(host.x, host.y + 0.06, host.z, 0.3, 2.0, '#ffffff', 0.5, { thin: true, k: 3, delay: ignite + 0.05 });
+    this.burst(host.x, host.y + 1.0, host.z, 26, [resultColor, donorColor, hostColor, '#ffffff'], {
+      speed: 4,
+      up: 4,
+      life: 1.0,
+      size: 0.08,
+      delay: ignite,
+    });
+    this.scene.addShake(0.3);
+    this.scene.flashScreen(resultColor, 0.2);
+    this.scene.kickBloom(0.5);
+  }
+
+  /** Draws an evolved tower's attack visual; returns false for kinds SceneManager handles. */
+  public towerVisual(v: TowerAttackVisual): boolean {
+    const p = v.points;
+    const accent = v.accent ?? '#ffffff';
+    switch (v.kind) {
+      case 'rail': {
+        const a = new THREE.Vector3(p[0].x, p[0].y, p[0].z);
+        const b = new THREE.Vector3(p[1].x, p[1].y, p[1].z);
+        this.beamBetween(a, b, 0.24, v.color, 0.4, 0);
+        this.beamBetween(a, b, 0.08, '#ffffff', 0.25, 0);
+        this.flash(a.x, a.y, a.z, 0.2, 1.0, accent, 0.25, { k: 3 });
+        for (let i = 0; i < 10; i++) {
+          const q = a.clone().lerp(b, Math.random());
+          this.spark(q.x, q.y, q.z, i % 2 ? v.color : accent, {
+            vx: (Math.random() - 0.5) * 2,
+            vy: 1 + Math.random() * 2,
+            vz: (Math.random() - 0.5) * 2,
+            gravity: 8,
+            floorY: GROUND_Y,
+            size: 0.06,
+            life: 0.6,
+          });
+        }
+        this.scene.addShake(0.12);
+        return true;
+      }
+      case 'hazard': {
+        const life = v.duration ?? 3;
+        const r = v.radius ?? 0.6;
+        const centers: FxPoint[] = [];
+        if (p.length >= 2) {
+          const len = Math.hypot(p[1].x - p[0].x, p[1].z - p[0].z);
+          const n = Math.max(1, Math.ceil(len / 0.5));
+          for (let i = 0; i <= n; i++) {
+            const t = i / n;
+            centers.push({ x: p[0].x + (p[1].x - p[0].x) * t, y: GROUND_Y, z: p[0].z + (p[1].z - p[0].z) * t });
+          }
+        } else {
+          centers.push(p[0]);
+        }
+        for (const c of centers) {
+          this.disc(c.x, c.z, r, v.color, life, { opacity: p.length >= 2 ? 0.35 : 0.5, k: 1.6, fadePow: 0 });
+        }
+        if (p.length < 2) this.ring(p[0].x, GROUND_Y + 0.03, p[0].z, r, r, accent, life, { thin: true, k: 2.2, fadePow: 0 });
+        // Embers/bubbles keep rising for the hazard's whole life
+        const embers = Math.min(24, Math.round(life * (p.length >= 2 ? 6 : 4)));
+        for (let i = 0; i < embers; i++) {
+          const c = centers[Math.floor(Math.random() * centers.length)];
+          this.spark(c.x + (Math.random() - 0.5) * r, GROUND_Y + 0.05, c.z + (Math.random() - 0.5) * r, i % 2 ? v.color : accent, {
+            vx: 0,
+            vy: 0.8 + Math.random() * 1.2,
+            vz: 0,
+            size: 0.05,
+            life: 0.7,
+            delay: Math.random() * (life - 0.6),
+          });
+        }
+        return true;
+      }
+      case 'orbital': {
+        const [from, at] = p;
+        this.column(from.x, from.z, 0.18, 10, v.color, 0.35, { k: 3, y0: from.y, narrowTo: 0.02 });
+        this.orbitalStrike(at.x, at.z, v.radius ?? 2.2, { outer: v.color, core: '#ffffff', scorch: accent }, 0.5);
+        return true;
+      }
+      case 'infect': {
+        const a = new THREE.Vector3(p[0].x, p[0].y, p[0].z);
+        const b = new THREE.Vector3(p[1].x, p[1].y, p[1].z);
+        this.bolt(a, b, v.color, 0.28, { jitter: 0.35, width: 0.03 });
+        this.flash(b.x, b.y, b.z, 0.15, 0.6, v.color, 0.3, { k: 2.4 });
+        return true;
+      }
+      case 'timestop': {
+        const c = p[0];
+        const r = v.radius ?? 4;
+        this.ring(c.x, GROUND_Y + 0.05, c.z, r * 1.4, r, v.color, 0.35, { k: 2.6, fadePow: 0 });
+        this.ring(c.x, GROUND_Y + 0.06, c.z, r, r, accent, 1.6, { thin: true, k: 3, fadePow: 0 });
+        this.disc(c.x, c.z, r, v.color, 1.6, { opacity: 0.18, k: 1.4, fadePow: 0 });
+        for (const e of p.slice(1)) {
+          this.ring(e.x, e.y, e.z, 0.7, 0.45, accent, 1.6, { thin: true, k: 3, fadePow: 0 });
+          this.flash(e.x, e.y, e.z, 0.3, 0.5, v.color, 1.6, { k: 1.8, opacity: 0.6, fadePow: 0 });
+        }
+        this.scene.kickBloom(0.25);
+        return true;
+      }
+      case 'fracture': {
+        for (const e of p) {
+          this.flash(e.x, e.y, e.z, 0.2, 0.8, '#ffffff', 0.18, { k: 3 });
+          this.burst(e.x, e.y, e.z, 7, [v.color, accent, '#ffffff'], { speed: 3, up: 2.5, life: 0.5, size: 0.06 });
+        }
+        return true;
+      }
+      case 'conduct': {
+        for (const t of v.secondary ?? []) {
+          this.disc(t.x, t.z, 0.5, '#c8f8ff', 0.5, { opacity: 0.5, k: 1.6 });
+        }
+        const base = new THREE.Vector3(p[0].x, p[0].y, p[0].z);
+        for (const e of p.slice(1)) {
+          const ground = new THREE.Vector3(e.x, GROUND_Y + 0.1, e.z);
+          this.bolt(base, ground, v.color, 0.25, { jitter: 0.25, width: 0.03 });
+          this.bolt(ground, new THREE.Vector3(e.x, e.y, e.z), accent, 0.2, { jitter: 0.15, width: 0.03 });
+        }
+        return true;
+      }
+      case 'mobius': {
+        const [from, to] = p;
+        this.flash(from.x, from.y, from.z, 0.2, 0.9, v.color, 0.3, { k: 2.8 });
+        this.ring(from.x, GROUND_Y + 0.04, from.z, 0.2, 0.9, v.color, 0.35, { k: 2.6 });
+        // Arcing trail of light shows where it was flung
+        for (let i = 0; i < 12; i++) {
+          const t = i / 11;
+          this.spark(
+            from.x + (to.x - from.x) * t,
+            from.y + (to.y - from.y) * t + Math.sin(Math.PI * t) * 2.2,
+            from.z + (to.z - from.z) * t,
+            i % 2 ? v.color : accent,
+            { vx: 0, vy: 0, vz: 0, size: 0.07, life: 0.35, delay: t * 0.25 }
+          );
+        }
+        this.flash(to.x, to.y, to.z, 0.2, 0.9, accent, 0.3, { k: 2.8, delay: 0.25 });
+        this.ring(to.x, GROUND_Y + 0.04, to.z, 0.2, 0.9, accent, 0.35, { k: 2.6, delay: 0.25 });
+        return true;
+      }
+      default:
+        return false;
     }
   }
 

@@ -24,6 +24,19 @@ export type TowerId =
   | 'warp'
   | 'aegis';
 
+/** Towers made only by fusing two max-tier base towers. */
+export type EvolvedTowerId =
+  | 'cryoarc'
+  | 'thermocline'
+  | 'railgun'
+  | 'foundry'
+  | 'botnet'
+  | 'mobius'
+  | 'chrono'
+  | 'helios';
+
+export type AnyTowerId = TowerId | EvolvedTowerId;
+
 export interface TowerTierStats {
   cost: number;
   damage: number;
@@ -39,10 +52,16 @@ export interface TowerTierStats {
   warpMassLimit?: number;
   warpStepsBack?: number;
   rangeAuraBonus?: number;
+  /** Evolved-tower knobs (see TowerSystem's evolved behaviours). */
+  hazardDps?: number;
+  hazardDuration?: number;
+  fieldSlow?: number;
+  hasteMult?: number;
+  abilityInterval?: number;
 }
 
-export interface TowerDef {
-  id: TowerId;
+export interface TowerDef<Id extends AnyTowerId = AnyTowerId> {
+  id: Id;
   name: string;
   hotkey: string;
   damageType: DamageType;
@@ -58,11 +77,13 @@ export interface TowerDef {
   description: string;
   erosionNote: string;
   tiers: [TowerTierStats, TowerTierStats, TowerTierStats];
+  /** Set on evolved towers: the two base towers fused to make it. */
+  evolvedFrom?: [TowerId, TowerId];
 }
 
 export const STARTER_TOWER_IDS: TowerId[] = ['cryo', 'napalm'];
 
-export const TOWER_DEFS: Record<TowerId, TowerDef> = {
+export const TOWER_DEFS: Record<TowerId, TowerDef<TowerId>> = {
   cryo: {
     id: 'cryo',
     name: 'Cryo Spire',
@@ -241,7 +262,185 @@ export const TOWER_DEFS: Record<TowerId, TowerDef> = {
   },
 };
 
-export const TOWER_LIST: TowerDef[] = Object.values(TOWER_DEFS);
+export const TOWER_LIST: TowerDef<TowerId>[] = Object.values(TOWER_DEFS);
+
+/** Evolved towers have one stat line (repeated across the tier tuple) and never upgrade. */
+function evolved(
+  def: Omit<TowerDef<EvolvedTowerId>, 'hotkey' | 'unlockWave' | 'unlockShardCost' | 'unlockHint' | 'tiers'> & {
+    stats: TowerTierStats;
+  }
+): TowerDef<EvolvedTowerId> {
+  const { stats, ...rest } = def;
+  return {
+    ...rest,
+    hotkey: '',
+    unlockWave: 0,
+    unlockShardCost: 0,
+    unlockHint: 'Fusion only',
+    tiers: [stats, stats, stats],
+  };
+}
+
+export const EVOLVED_TOWER_DEFS: Record<EvolvedTowerId, TowerDef<EvolvedTowerId>> = {
+  cryoarc: evolved({
+    id: 'cryoarc',
+    name: 'Cryo-Arc Conduit',
+    damageType: 'electricity',
+    color: '#7df9ff',
+    accentColor: '#e0b3ff',
+    canHitGround: true,
+    canHitAir: true,
+    canDetectCloak: false,
+    placeOnPath: false,
+    evolvedFrom: ['cryo', 'tesla'],
+    description:
+      'Flash-freezes pooled fluid in range, then lightning conducts through the ice: every enemy standing on frozen ground is struck. Chains never weaken against frozen or chilled targets.',
+    erosionNote: 'Keeps pools in range frozen solid, halting their erosion.',
+    stats: { cost: 0, damage: 72, range: 5.4, fireRate: 1.4, chainCount: 6, slowFactor: 0.5, freezeDuration: 1.2 },
+  }),
+  thermocline: evolved({
+    id: 'thermocline',
+    name: 'Thermocline Mortar',
+    damageType: 'fire',
+    color: '#ff9f7a',
+    accentColor: '#9ef9ff',
+    canHitGround: true,
+    canHitAir: false,
+    canDetectCloak: false,
+    placeOnPath: false,
+    evolvedFrom: ['cryo', 'napalm'],
+    description:
+      'Alternates ice and fire shells. Fire on a chilled enemy, or ice on a burning one, causes THERMAL FRACTURE: double damage and armor stripped to zero.',
+    erosionNote: 'Fire shells boil pools away; ice shells freeze them.',
+    stats: { cost: 0, damage: 95, range: 5.4, fireRate: 1.2, aoeRadius: 2.3, slowFactor: 0.6, freezeDuration: 1.8, dotDps: 45, dotDuration: 4 },
+  }),
+  railgun: evolved({
+    id: 'railgun',
+    name: 'Plasma Railgun',
+    damageType: 'fire',
+    color: '#ff5ec8',
+    accentColor: '#ffd166',
+    canHitGround: true,
+    canHitAir: true,
+    canDetectCloak: false,
+    placeOnPath: false,
+    evolvedFrom: ['napalm', 'tesla'],
+    description:
+      'Charges, then fires a plasma lance that pierces EVERY enemy on a long line (ground and air), stuns them briefly and leaves a burning trail.',
+    erosionNote: 'The trail boils off all pooled fluid it crosses.',
+    stats: { cost: 0, damage: 330, range: 7.5, fireRate: 0.42, hazardDps: 40, hazardDuration: 3 },
+  }),
+  foundry: evolved({
+    id: 'foundry',
+    name: 'Magma Foundry',
+    damageType: 'fire',
+    color: '#ff6a1f',
+    accentColor: '#ff2a85',
+    canHitGround: true,
+    canHitAir: false,
+    canDetectCloak: false,
+    placeOnPath: false,
+    evolvedFrom: ['resin', 'napalm'],
+    description:
+      'Lobs molten resin that sets into burning tar pools: enemies wading through are slowed hard and set alight.',
+    erosionNote: 'Re-casts eroded walls & ridges nearby and resin-coats them.',
+    stats: { cost: 0, damage: 60, range: 4.8, fireRate: 0.7, aoeRadius: 1.6, slowFactor: 0.65, hazardDps: 32, hazardDuration: 4.5 },
+  }),
+  botnet: evolved({
+    id: 'botnet',
+    name: 'Botnet Hive',
+    damageType: 'poison',
+    color: '#5cff9d',
+    accentColor: '#a855f7',
+    canHitGround: true,
+    canHitAir: true,
+    canDetectCloak: false,
+    placeOnPath: false,
+    evolvedFrom: ['malware', 'tesla'],
+    description:
+      'Infects targets. Infected enemies zap and infect their neighbours, and the infection jumps on when its host dies. Up to 12 hosts at once.',
+    erosionNote: 'Corrodes armor across whole swarms before they reach the walls.',
+    stats: { cost: 0, damage: 34, range: 5.0, fireRate: 1.2, dotDps: 40, dotDuration: 8, chainCount: 12, abilityInterval: 0.8 },
+  }),
+  mobius: evolved({
+    id: 'mobius',
+    name: 'Mobius Gate',
+    damageType: 'control',
+    color: '#ff4ecd',
+    accentColor: '#00ffd5',
+    canHitGround: true,
+    canHitAir: false,
+    canDetectCloak: false,
+    placeOnPath: true,
+    evolvedFrom: ['hardlight', 'warp'],
+    description:
+      'A portal in the lane. Enemies that walk through are flung far back down the path, up to twice each, so the lane loops on itself. Bosses are slowed instead.',
+    erosionNote: 'Doesn\'t block the lane, so fluid flows freely.',
+    stats: { cost: 0, damage: 40, range: 0.6, fireRate: 0, warpMassLimit: 6, warpStepsBack: 9 },
+  }),
+  chrono: evolved({
+    id: 'chrono',
+    name: 'Chrono Anchor',
+    damageType: 'support',
+    color: '#b18cff',
+    accentColor: '#ffd166',
+    canHitGround: true,
+    canHitAir: true,
+    canDetectCloak: true,
+    placeOnPath: false,
+    evolvedFrom: ['aegis', 'warp'],
+    description:
+      'Bends time in its field: enemies inside crawl, towers inside fire 35% faster, and every 9s time stops for everything in the field.',
+    erosionNote: 'Slowed swarms deposit less fluid per tile they pass.',
+    stats: { cost: 0, damage: 0, range: 4.2, fireRate: 0, fieldSlow: 0.45, hasteMult: 1.35, abilityInterval: 9 },
+  }),
+  helios: evolved({
+    id: 'helios',
+    name: 'Helios Array',
+    damageType: 'fire',
+    color: '#ffe270',
+    accentColor: '#ff8b38',
+    canHitGround: true,
+    canHitAir: true,
+    canDetectCloak: true,
+    placeOnPath: false,
+    evolvedFrom: ['aegis', 'napalm'],
+    description:
+      'Keeps the Aegis range aura and cloak sight, and calls orbital strikes on the densest cluster. Strikes grow stronger the more LIGHT your Resonance.',
+    erosionNote: 'Each strike scorches pooled fluid off the impact zone.',
+    stats: { cost: 0, damage: 190, range: 6.5, fireRate: 0.17, aoeRadius: 2.2, dotDps: 30, dotDuration: 3, rangeAuraBonus: 0.22 },
+  }),
+};
+
+export function getTowerDef(id: AnyTowerId): TowerDef {
+  return (TOWER_DEFS as Record<string, TowerDef>)[id] ?? EVOLVED_TOWER_DEFS[id as EvolvedTowerId];
+}
+
+export interface FusionRecipe {
+  result: EvolvedTowerId;
+  ingredients: [TowerId, TowerId];
+  /** Credits charged to fuse. */
+  cost: number;
+}
+
+export const FUSION_RECIPES: FusionRecipe[] = (Object.values(EVOLVED_TOWER_DEFS) as TowerDef<EvolvedTowerId>[]).map(
+  (def) => ({
+    result: def.id,
+    ingredients: def.evolvedFrom!,
+    cost: def.id === 'helios' || def.id === 'chrono' || def.id === 'railgun' ? 180 : 150,
+  })
+);
+
+/** Recipes the given base tower can take part in, with the partner it needs. */
+export function fusionsFor(id: AnyTowerId): Array<{ recipe: FusionRecipe; partner: TowerId }> {
+  const out: Array<{ recipe: FusionRecipe; partner: TowerId }> = [];
+  for (const r of FUSION_RECIPES) {
+    const [a, b] = r.ingredients;
+    if (a === id) out.push({ recipe: r, partner: b });
+    else if (b === id) out.push({ recipe: r, partner: a });
+  }
+  return out;
+}
 
 export const TARGET_PRIORITY_LABELS: Record<TargetPriority, string> = {
   closest: 'Closest to Core',

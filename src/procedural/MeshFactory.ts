@@ -3,7 +3,265 @@ import type { EnemyDef } from '../data/enemies';
 import type { TowerDef } from '../data/towers';
 import { createHardlightShieldMaterial } from './ShaderLibrary';
 
+// ---------------------------------------------------------------------------
+// Evolved (fused) towers
+//
+// Same contract as base towers ('turretHead' turns to face targets, 'holoScaffold' shows
+// while building) plus an idle animation in group.userData.animate(t), and a gold rune
+// ring around the plinth that marks every evolution.
+// ---------------------------------------------------------------------------
+
+function buildEvolvedTowerMesh(def: TowerDef): THREE.Group {
+  const group = new THREE.Group();
+  const anims: Array<(t: number) => void> = [];
+  const metal = new THREE.MeshStandardMaterial({ color: '#2a1f4f', metalness: 0.75, roughness: 0.22 });
+  const neon = new THREE.MeshStandardMaterial({ color: def.color, emissive: def.color, emissiveIntensity: 1.6, metalness: 0.2, roughness: 0.2 });
+  const accent = new THREE.MeshStandardMaterial({ color: def.accentColor, emissive: def.accentColor, emissiveIntensity: 1.4 });
+  const gold = new THREE.MeshStandardMaterial({ color: '#ffd166', emissive: '#ffb347', emissiveIntensity: 1.6, metalness: 0.6, roughness: 0.25 });
+  const add = (parent: THREE.Object3D, geo: THREE.BufferGeometry, mat: THREE.Material, x = 0, y = 0, z = 0) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(x, y, z);
+    parent.add(m);
+    return m;
+  };
+  const onPath = def.placeOnPath;
+
+  // Base: wide plinth (or a low emitter slab for lane-placed towers) with the evolved rune ring
+  if (onPath) {
+    add(group, new THREE.BoxGeometry(0.9, 0.08, 0.9), metal, 0, 0.04, 0);
+    add(group, new THREE.TorusGeometry(0.42, 0.025, 6, 32), neon, 0, 0.09, 0).rotation.x = Math.PI / 2;
+  } else {
+    add(group, new THREE.CylinderGeometry(0.42, 0.5, 0.28, 8), metal, 0, 0.14, 0);
+    add(group, new THREE.TorusGeometry(0.42, 0.03, 6, 8), neon, 0, 0.28, 0).rotation.x = Math.PI / 2;
+  }
+  const rune = new THREE.Group();
+  rune.position.y = onPath ? 0.14 : 0.2;
+  group.add(rune);
+  add(rune, new THREE.TorusGeometry(0.56, 0.012, 4, 48), gold).rotation.x = Math.PI / 2;
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const glyph = add(rune, new THREE.OctahedronGeometry(0.035, 0), gold, Math.cos(a) * 0.56, 0, Math.sin(a) * 0.56);
+    glyph.scale.y = 1.8;
+  }
+  anims.push((t) => {
+    rune.rotation.y = t * 0.6;
+    rune.position.y = (onPath ? 0.14 : 0.2) + Math.sin(t * 1.7) * 0.02;
+  });
+
+  const turret = new THREE.Group();
+  turret.name = 'turretHead';
+  turret.position.y = onPath ? 0.1 : 0.3;
+  group.add(turret);
+
+  switch (def.id) {
+    case 'cryoarc': {
+      add(turret, new THREE.ConeGeometry(0.2, 1.1, 6), neon, 0, 0.6, 0);
+      const coil = add(turret, new THREE.TorusGeometry(0.26, 0.04, 8, 20), accent, 0, 0.45, 0);
+      coil.rotation.x = Math.PI / 2;
+      add(turret, new THREE.TorusGeometry(0.19, 0.03, 8, 20), accent, 0, 0.7, 0).rotation.x = Math.PI / 2;
+      const orbMat = new THREE.MeshStandardMaterial({ color: def.accentColor, emissive: def.accentColor, emissiveIntensity: 2 });
+      const orb = add(turret, new THREE.SphereGeometry(0.1, 12, 10), orbMat, 0, 1.2, 0);
+      const shards = new THREE.Group();
+      shards.position.y = 0.55;
+      turret.add(shards);
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2;
+        add(shards, new THREE.OctahedronGeometry(0.09, 0), neon, Math.cos(a) * 0.38, 0, Math.sin(a) * 0.38).scale.y = 1.8;
+      }
+      anims.push((t) => {
+        shards.rotation.y = t * 1.6;
+        shards.position.y = 0.55 + Math.sin(t * 2.2) * 0.06;
+        orbMat.emissiveIntensity = 1.4 + (Math.sin(t * 31) > 0.6 ? 1.6 : 0);
+        orb.scale.setScalar(1 + Math.sin(t * 9) * 0.08);
+      });
+      break;
+    }
+    case 'thermocline': {
+      const ice = new THREE.MeshStandardMaterial({ color: '#9ef9ff', emissive: '#4cf6ff', emissiveIntensity: 2 });
+      const fire = new THREE.MeshStandardMaterial({ color: '#ff9f43', emissive: '#ff7b29', emissiveIntensity: 2.2 });
+      add(turret, new THREE.SphereGeometry(0.3, 16, 12, 0, Math.PI * 2, 0, Math.PI / 2), metal, 0, 0.12, 0);
+      const barrels: THREE.Mesh[] = [];
+      for (const [side, mat] of [[-1, ice], [1, fire]] as const) {
+        const b = add(turret, new THREE.CylinderGeometry(0.09, 0.12, 0.62, 10), metal, side * 0.13, 0.42, 0.08);
+        b.rotation.x = 0.75;
+        add(b, new THREE.TorusGeometry(0.1, 0.03, 6, 14), mat, 0, 0.3, 0).rotation.x = Math.PI / 2;
+        add(turret, new THREE.SphereGeometry(0.09, 10, 8), mat, side * 0.2, 0.24, -0.12);
+        barrels.push(b);
+      }
+      anims.push((t) => {
+        barrels[0].position.z = 0.08 - Math.max(0, Math.sin(t * 3.0)) * 0.05;
+        barrels[1].position.z = 0.08 - Math.max(0, Math.sin(t * 3.0 + Math.PI)) * 0.05;
+      });
+      break;
+    }
+    case 'railgun': {
+      add(turret, new THREE.BoxGeometry(0.34, 0.22, 0.34), metal, 0, 0.2, -0.1);
+      for (const side of [-1, 1]) {
+        add(turret, new THREE.BoxGeometry(0.06, 0.08, 1.05), metal, side * 0.1, 0.36, 0.3);
+        add(turret, new THREE.BoxGeometry(0.02, 0.02, 1.0), neon, side * 0.1, 0.41, 0.3);
+      }
+      const rings: THREE.MeshStandardMaterial[] = [];
+      for (let i = 0; i < 4; i++) {
+        const m = new THREE.MeshStandardMaterial({ color: def.accentColor, emissive: def.accentColor, emissiveIntensity: 1 });
+        add(turret, new THREE.TorusGeometry(0.15, 0.022, 6, 16), m, 0, 0.36, 0.05 + i * 0.22);
+        rings.push(m);
+      }
+      const coreMat = new THREE.MeshStandardMaterial({ color: '#fff', emissive: def.color, emissiveIntensity: 2.5 });
+      add(turret, new THREE.SphereGeometry(0.11, 12, 10), coreMat, 0, 0.3, -0.22);
+      anims.push((t) => {
+        const charge = (t * 0.42) % 1;
+        rings.forEach((m, i) => (m.emissiveIntensity = charge * 4 > i ? 3.2 : 0.6));
+        coreMat.emissiveIntensity = 1.5 + charge * 3;
+      });
+      break;
+    }
+    case 'foundry': {
+      const crucible = add(turret, new THREE.CylinderGeometry(0.34, 0.22, 0.42, 12, 1, true), metal, 0, 0.26, 0);
+      (crucible.material as THREE.MeshStandardMaterial).side = THREE.DoubleSide;
+      const moltenMat = new THREE.MeshStandardMaterial({ color: '#ffb347', emissive: '#ff6a1f', emissiveIntensity: 2.6 });
+      const molten = add(turret, new THREE.CircleGeometry(0.31, 16), moltenMat, 0, 0.42, 0);
+      molten.rotation.x = -Math.PI / 2;
+      const spout = add(turret, new THREE.CylinderGeometry(0.04, 0.07, 0.3, 8), metal, 0, 0.42, 0.36);
+      spout.rotation.x = 1.1;
+      add(turret, new THREE.TorusGeometry(0.34, 0.03, 6, 20), accent, 0, 0.47, 0).rotation.x = Math.PI / 2;
+      const embers: THREE.Mesh[] = [];
+      for (let i = 0; i < 4; i++) embers.push(add(turret, new THREE.SphereGeometry(0.035, 6, 5), neon, 0, 0.5, 0));
+      anims.push((t) => {
+        moltenMat.emissiveIntensity = 2.2 + Math.sin(t * 5) * 0.6;
+        embers.forEach((e, i) => {
+          const p = (t * 0.5 + i / 4) % 1;
+          const a = i * 1.7;
+          e.position.set(Math.cos(a) * 0.15, 0.45 + p * 0.6, Math.sin(a) * 0.15);
+          e.scale.setScalar(1 - p);
+        });
+      });
+      break;
+    }
+    case 'botnet': {
+      const hub = add(turret, new THREE.IcosahedronGeometry(0.2, 0), neon, 0, 0.55, 0);
+      add(turret, new THREE.CylinderGeometry(0.05, 0.1, 0.4, 6), metal, 0, 0.2, 0);
+      const ring = new THREE.Group();
+      ring.position.y = 0.55;
+      turret.add(ring);
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2;
+        const nx = Math.cos(a) * 0.42;
+        const nz = Math.sin(a) * 0.42;
+        add(ring, new THREE.IcosahedronGeometry(0.08, 0), accent, nx, 0, nz);
+        const link = add(ring, new THREE.CylinderGeometry(0.012, 0.012, 0.42, 4), neon, nx / 2, 0, nz / 2);
+        link.rotation.z = Math.PI / 2;
+        link.rotation.y = -a;
+      }
+      anims.push((t) => {
+        ring.rotation.y = t * 1.3;
+        ring.rotation.x = Math.sin(t * 0.7) * 0.3;
+        hub.rotation.y = -t * 0.8;
+        hub.scale.setScalar(1 + Math.sin(t * 6) * 0.06);
+      });
+      break;
+    }
+    case 'mobius': {
+      // A twisted infinity loop standing over the lane
+      class MobiusCurve extends THREE.Curve<THREE.Vector3> {
+        constructor() {
+          super();
+        }
+        getPoint(u: number, target = new THREE.Vector3()): THREE.Vector3 {
+          const a = u * Math.PI * 2;
+          const d = 1 + Math.sin(a) * Math.sin(a);
+          return target.set((0.42 * Math.cos(a)) / d, 0.5 + (0.42 * Math.sin(a) * Math.cos(a)) / d, 0.12 * Math.sin(a * 2));
+        }
+      }
+      const loop = new THREE.Group();
+      turret.add(loop);
+      add(loop, new THREE.TubeGeometry(new MobiusCurve(), 96, 0.04, 8, true), neon);
+      add(loop, new THREE.TubeGeometry(new MobiusCurve(), 96, 0.012, 4, true), accent).scale.setScalar(1.12);
+      const portalMat = new THREE.MeshBasicMaterial({ color: def.accentColor, transparent: true, opacity: 0.35, side: THREE.DoubleSide });
+      for (const side of [-1, 1]) {
+        add(loop, new THREE.CircleGeometry(0.16, 20), portalMat, side * 0.24, 0.5, 0);
+      }
+      anims.push((t) => {
+        loop.rotation.y = t * 0.9;
+        portalMat.opacity = 0.25 + Math.sin(t * 4) * 0.12;
+      });
+      break;
+    }
+    case 'chrono': {
+      const glass = new THREE.MeshStandardMaterial({ color: def.color, emissive: def.color, emissiveIntensity: 1.2, transparent: true, opacity: 0.7 });
+      const top = add(turret, new THREE.ConeGeometry(0.2, 0.32, 12), glass, 0, 0.7, 0);
+      top.rotation.x = Math.PI;
+      add(turret, new THREE.ConeGeometry(0.2, 0.32, 12), glass, 0, 0.38, 0);
+      const sand = add(turret, new THREE.SphereGeometry(0.05, 8, 6), gold, 0, 0.54, 0);
+      const g1 = add(turret, new THREE.TorusGeometry(0.36, 0.018, 6, 32), accent, 0, 0.54, 0);
+      const g2 = add(turret, new THREE.TorusGeometry(0.31, 0.018, 6, 32), neon, 0, 0.54, 0);
+      // The time field's true radius, drawn on the ground (outside the turret so it doesn't aim)
+      const field = new THREE.Group();
+      field.position.y = 0.06;
+      group.add(field);
+      const r = def.tiers[2].range;
+      const fieldMat = new THREE.MeshBasicMaterial({ color: def.color, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false });
+      add(field, new THREE.RingGeometry(r - 0.04, r, 96), fieldMat).rotation.x = -Math.PI / 2;
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * Math.PI * 2;
+        const tick = add(field, new THREE.PlaneGeometry(0.05, i % 3 === 0 ? 0.34 : 0.18), fieldMat, Math.cos(a) * (r - 0.2), 0, Math.sin(a) * (r - 0.2));
+        tick.rotation.x = -Math.PI / 2;
+        tick.rotation.z = -a + Math.PI / 2;
+      }
+      anims.push((t) => {
+        g1.rotation.x = t * 1.1;
+        g1.rotation.y = t * 0.5;
+        g2.rotation.z = t * 0.9;
+        g2.rotation.y = -t * 0.7;
+        sand.position.y = 0.66 - ((t * 0.35) % 1) * 0.24;
+        field.rotation.y = -t * 0.15;
+        fieldMat.opacity = 0.35 + Math.sin(t * 2) * 0.12;
+      });
+      break;
+    }
+    case 'helios': {
+      add(turret, new THREE.CylinderGeometry(0.06, 0.12, 0.6, 8), metal, 0, 0.3, 0);
+      const dish = add(turret, new THREE.SphereGeometry(0.34, 18, 8, 0, Math.PI * 2, Math.PI * 0.62, Math.PI * 0.38), gold, 0, 0.88, 0);
+      (dish.material as THREE.MeshStandardMaterial).side = THREE.DoubleSide;
+      const sunMat = new THREE.MeshStandardMaterial({ color: '#fff7d6', emissive: def.color, emissiveIntensity: 3 });
+      const sun = add(turret, new THREE.SphereGeometry(0.11, 14, 10), sunMat, 0, 1.05, 0);
+      const rays = new THREE.Group();
+      rays.position.y = 1.05;
+      turret.add(rays);
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        const ray = add(rays, new THREE.ConeGeometry(0.025, 0.14, 4), accent, Math.cos(a) * 0.19, 0, Math.sin(a) * 0.19);
+        ray.rotation.z = -Math.PI / 2;
+        ray.rotation.y = -a;
+      }
+      add(turret, new THREE.TorusGeometry(0.3, 0.02, 6, 24), neon, 0, 0.6, 0).rotation.x = Math.PI / 2;
+      anims.push((t) => {
+        rays.rotation.y = t * 0.8;
+        sun.scale.setScalar(1 + Math.sin(t * 3) * 0.1);
+        sunMat.emissiveIntensity = 2.6 + Math.sin(t * 3) * 0.6;
+      });
+      break;
+    }
+  }
+
+  const scaffold = new THREE.Mesh(
+    new THREE.BoxGeometry(0.96, 1.4, 0.96),
+    new THREE.MeshBasicMaterial({ color: def.color, wireframe: true, transparent: true, opacity: 0 })
+  );
+  scaffold.name = 'holoScaffold';
+  scaffold.position.y = 0.7;
+  group.add(scaffold);
+
+  group.traverse((obj) => {
+    if (obj instanceof THREE.Mesh && obj !== scaffold && (obj.material === metal || obj.material === gold)) {
+      obj.castShadow = true;
+    }
+  });
+  group.userData.animate = (t: number) => anims.forEach((a) => a(t));
+  return group;
+}
+
 export function buildTowerMesh(def: TowerDef, tier: 0 | 1 | 2): THREE.Group {
+  if (def.evolvedFrom) return buildEvolvedTowerMesh(def);
   const group = new THREE.Group();
   const baseMat = new THREE.MeshStandardMaterial({
     color: '#32265c',

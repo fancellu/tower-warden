@@ -293,9 +293,31 @@ export class AudioEngine {
   }
 
   /** Signature sound for each Resonance power / active module. */
-  public playPower(kind: 'orbital' | 'surge' | 'emp' | 'eclipse' | 'restore' | 'overclock'): void {
+  public playPower(
+    kind: 'orbital' | 'orbital_small' | 'surge' | 'emp' | 'eclipse' | 'restore' | 'overclock' | 'fusion' | 'timestop'
+  ): void {
     if (!this.ctx || !this.sfxGain || this.muted) return;
     switch (kind) {
+      case 'orbital_small':
+        // Railgun / Helios: short charge zip into a tight crack
+        this.sweep(0, 0.08, 700, 2600, 'sine', 0.07);
+        this.noiseSweep(0.06, 0.5, 5000, 200, 0.2);
+        this.sweep(0.06, 0.4, 160, 40, 'sine', 0.25);
+        break;
+      case 'timestop':
+        // Tape-stop: everything winds down, then a glassy tick
+        this.sweep(0, 0.6, 880, 60, 'triangle', 0.1, 0.01);
+        this.sweep(0, 0.6, 660, 45, 'sine', 0.08, 0.01);
+        this.sweep(0.55, 0.25, 2400, 2350, 'sine', 0.06);
+        break;
+      case 'fusion':
+        // Two tones spiral together into a chord, then a bright bloom
+        this.sweep(0, 0.6, 220, 440, 'sawtooth', 0.07, 0.05);
+        this.sweep(0, 0.6, 880, 440, 'sawtooth', 0.07, 0.05);
+        this.noiseSweep(0, 0.6, 400, 6000, 0.08, 'bandpass');
+        [440, 554, 659, 880].forEach((f) => this.sweep(0.6, 1.1, f, f, 'triangle', 0.08, 0.01));
+        this.sweep(0.6, 0.8, 120, 40, 'sine', 0.35);
+        break;
       case 'orbital':
         // Charge whine, then a heavy boom with a bright shimmer tail
         this.sweep(0, 0.14, 500, 2400, 'sine', 0.12);

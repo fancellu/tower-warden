@@ -1,5 +1,5 @@
 import React from 'react';
-import { TARGET_PRIORITY_LABELS, TOWER_DEFS } from '../data/towers';
+import { EVOLVED_TOWER_DEFS, getTowerDef, TARGET_PRIORITY_LABELS, TOWER_DEFS } from '../data/towers';
 import type { GameEngine } from '../engine/GameEngine';
 import { useGameStore } from '../store/gameStore';
 import { TargetDomainBadges, TowerIcon } from './TowerIcons';
@@ -177,7 +177,8 @@ export const InspectorPanel: React.FC<Props> = ({ engine }) => {
   }
 
   if (!tw) return null;
-  const def = TOWER_DEFS[tw.towerId];
+  const def = getTowerDef(tw.towerId);
+  const fromNames = def.evolvedFrom?.map((id) => TOWER_DEFS[id].name.split(' ')[0]).join(' + ');
 
   return (
     <div
@@ -197,9 +198,14 @@ export const InspectorPanel: React.FC<Props> = ({ engine }) => {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <TowerIcon towerId={tw.towerId} color={def.color} size={24} />
-          <strong style={{ color: def.color, fontSize: 14 }}>
-            {tw.name} [T{tw.tier + 1}]
-          </strong>
+          <div style={{ display: 'flex', flexDirection: 'column' }}>
+            <strong style={{ color: def.color, fontSize: 14 }}>
+              {tw.name} {tw.evolved ? '' : `[T${tw.tier + 1}]`}
+            </strong>
+            {tw.evolved && (
+              <span style={{ fontSize: 10, color: '#ffd166', letterSpacing: 0.5 }}>EVOLVED // {fromNames}</span>
+            )}
+          </div>
         </div>
         {tw.disabledTimer > 0 && (
           <span style={{ color: '#ff2a85', fontSize: 11, fontWeight: 700 }}>
@@ -236,7 +242,64 @@ export const InspectorPanel: React.FC<Props> = ({ engine }) => {
         </div>
       )}
 
-      {tw.towerId !== 'hardlight' && (
+      {tw.fusions.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <div style={{ fontSize: 10, color: '#a695c4', letterSpacing: 0.6 }}>
+            FUSION {tw.tier < 2 ? '// reach T3, then pair with an adjacent T3' : '// pair with an adjacent T3'}
+          </div>
+          {tw.fusions.map((f) => {
+            const evo = EVOLVED_TOWER_DEFS[f.result];
+            const partner = TOWER_DEFS[f.partner];
+            const ready = f.status === 'ready' && f.partnerTowerId !== null;
+            const affordable = credits >= f.cost;
+            return (
+              <div
+                key={f.result}
+                title={`${evo.name}: ${evo.description}`}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 7,
+                  padding: '5px 6px',
+                  borderRadius: 6,
+                  background: ready ? `${evo.color}1f` : 'rgba(255,255,255,0.03)',
+                  border: `1px solid ${ready ? evo.color : 'rgba(255,255,255,0.1)'}`,
+                  opacity: ready ? 1 : 0.72,
+                }}
+              >
+                <TowerIcon towerId={f.result} color={evo.color} size={20} />
+                <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0 }}>
+                  <strong style={{ fontSize: 11, color: evo.color }}>{evo.name}</strong>
+                  <span style={{ fontSize: 10, color: '#a695c4' }}>
+                    + {f.status === 'needs_partner' || f.status === 'needs_tier' ? 'T3 ' : ''}
+                    {partner.name}
+                  </span>
+                </div>
+                {ready && (
+                  <button
+                    onClick={() => engine?.fuseSelectedTower(f.partnerTowerId!)}
+                    disabled={!affordable}
+                    style={{
+                      background: affordable ? `linear-gradient(135deg, ${evo.color}, #7209b7)` : 'rgba(255,255,255,0.05)',
+                      border: `1px solid ${affordable ? '#fff' : 'rgba(255,255,255,0.2)'}`,
+                      color: affordable ? '#fff' : '#8b7ca8',
+                      borderRadius: 5,
+                      padding: '4px 7px',
+                      fontSize: 11,
+                      fontWeight: 700,
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    FUSE {f.cost}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {tw.towerId !== 'hardlight' && tw.towerId !== 'mobius' && tw.towerId !== 'chrono' && (
         <button
           onClick={() => engine?.cycleSelectedPriority()}
           style={{
@@ -270,7 +333,7 @@ export const InspectorPanel: React.FC<Props> = ({ engine }) => {
             fontSize: 12,
           }}
         >
-          {tw.upgradeCost !== null ? `Upgrade [U] (${tw.upgradeCost})` : 'MAX TIER'}
+          {tw.upgradeCost !== null ? `Upgrade [U] (${tw.upgradeCost})` : tw.evolved ? 'EVOLVED' : 'MAX TIER'}
         </button>
 
         <button
