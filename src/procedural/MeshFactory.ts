@@ -1242,35 +1242,3 @@ export function buildSpawnPortal(): THREE.Group {
 
   return group;
 }
-
-export function buildSkylineBackdrop(): THREE.Group {
-  const group = new THREE.Group();
-  const towerMat = new THREE.MeshStandardMaterial({
-    color: '#231445',
-    emissive: '#14082b',
-    emissiveIntensity: 0.5,
-    roughness: 0.55,
-    metalness: 0.55,
-  });
-  const winMatA = new THREE.MeshBasicMaterial({ color: '#4cf6ff' });
-  const winMatB = new THREE.MeshBasicMaterial({ color: '#ff4ecd' });
-  const winMatC = new THREE.MeshBasicMaterial({ color: '#ffd166' });
-
-  for (let i = 0; i < 28; i++) {
-    const angle = (i / 28) * Math.PI * 2;
-    const dist = 27 + (i % 4) * 5.5;
-    const w = 2.4 + (i % 3) * 1.4;
-    const h = 11 + ((i * 7) % 18);
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, w), towerMat);
-    mesh.position.set(Math.cos(angle) * dist, h * 0.5 - 12, Math.sin(angle) * dist);
-    group.add(mesh);
-
-    // Blade Runner vertical neon strip + crown beacon
-    const mat = i % 3 === 0 ? winMatA : i % 3 === 1 ? winMatB : winMatC;
-    const strip = new THREE.Mesh(new THREE.BoxGeometry(0.22, h * 0.68, 0.22), mat);
-    strip.position.set(mesh.position.x * 0.94, mesh.position.y + 1, mesh.position.z * 0.94);
-    group.add(strip);
-  }
-
-  return group;
-}

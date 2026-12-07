@@ -32,6 +32,17 @@ import { SceneManager } from './SceneManager';
 
 /** Exchange rate when a cleared sector's credits (bank + tower resale) are salvaged into Shards. */
 const SALVAGE_CREDITS_PER_SHARD = 40;
+const RETRO_FX_KEY = 'tower-warden-fx-v1';
+
+function loadRetroFxSetting(): boolean {
+  const q = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('fx') : null;
+  if (q === '0' || q === '1') return q === '1';
+  try {
+    return localStorage.getItem(RETRO_FX_KEY) !== '0';
+  } catch {
+    return true;
+  }
+}
 
 export class GameEngine {
   public readonly sceneMgr: SceneManager;
@@ -60,6 +71,7 @@ export class GameEngine {
   /** End-of-sector reward breakdown, shown on the victory screen. */
   private sectorRewards: SectorRewards | null = null;
   private gameSpeed: 1 | 2 = 1;
+  private retroFx = true;
   private selectedBuildTower: TowerId | null = null;
   private selectedTowerId: string | null = null;
   private selectedEnemyId: number | null = null;
@@ -103,6 +115,8 @@ export class GameEngine {
     if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mute') === '1') {
       this.audio.setMuted(true);
     }
+    this.retroFx = loadRetroFxSetting();
+    this.sceneMgr.setRetroFx(this.retroFx);
 
     this.loadSector(0);
     this.unsubscribeStore = useGameStore.subscribe((st, prev) => {
@@ -178,6 +192,19 @@ export class GameEngine {
 
   public toggleSpeed(): void {
     this.gameSpeed = this.gameSpeed === 1 ? 2 : 1;
+    this.audio.playUiClick();
+    this.syncHudImmediate();
+  }
+
+  /** Film/VHS post effect (grain, scanlines, aberration). Persisted; `?fx=0` / `?fx=1` overrides. */
+  public toggleRetroFx(): void {
+    this.retroFx = !this.retroFx;
+    this.sceneMgr.setRetroFx(this.retroFx);
+    try {
+      localStorage.setItem(RETRO_FX_KEY, this.retroFx ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
     this.audio.playUiClick();
     this.syncHudImmediate();
   }
@@ -914,6 +941,7 @@ export class GameEngine {
       sectorOutcome: this.outcome,
       sectorRewards: this.sectorRewards,
       muted: this.audio.isMuted(),
+      retroFx: this.retroFx,
       ...(metaChanged ? { meta: structuredClone(this.meta.state) } : {}),
     });
   }

@@ -29,6 +29,7 @@ export const HUD: React.FC<Props> = ({ engine }) => {
       paused: st.paused,
       gameSpeed: st.gameSpeed,
       muted: st.muted,
+      retroFx: st.retroFx,
       alertText: st.alertText,
       bossActiveName: st.bossActiveName,
       setSectorModalOpen: st.setSectorModalOpen,
@@ -356,6 +357,22 @@ export const HUD: React.FC<Props> = ({ engine }) => {
           }}
         >
           {s.gameSpeed}X
+        </button>
+
+        <button
+          onClick={() => engine?.toggleRetroFx()}
+          title="Film grain, scanlines & VHS effects"
+          style={{
+            width: 34,
+            background: 'rgba(255,255,255,0.06)',
+            border: '1px solid rgba(255,255,255,0.22)',
+            color: s.retroFx ? '#ffd166' : '#a695c4',
+            borderRadius: 6,
+            padding: '5px 2px',
+            fontSize: 11,
+          }}
+        >
+          FX
         </button>
 
         <button

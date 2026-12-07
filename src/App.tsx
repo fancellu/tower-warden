@@ -16,6 +16,8 @@ export const App: React.FC = () => {
     if (!mountRef.current) return;
     const eng = new GameEngine(mountRef.current);
     setEngine(eng);
+    // Dev-only handle for poking at the scene from the console or a screenshot script
+    if (import.meta.env.DEV) (window as unknown as { __engine?: GameEngine }).__engine = eng;
     return () => {
       eng.dispose();
       setEngine(null);

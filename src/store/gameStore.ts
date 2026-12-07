@@ -102,6 +102,7 @@ export interface HudSnapshot {
   sectorOutcome: 'playing' | 'victory' | 'defeat';
   sectorRewards: SectorRewards | null;
   muted: boolean;
+  retroFx: boolean;
   meta: MetaSaveState;
 }
 
@@ -154,6 +155,7 @@ export const useGameStore = create<GameUiStore>((set) => ({
   sectorOutcome: 'playing',
   sectorRewards: null,
   muted: false,
+  retroFx: true,
   meta: {
     shards: 40,
     activeSlotsUnlocked: 1,

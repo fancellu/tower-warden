@@ -2,19 +2,21 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import type { SectorDef } from '../data/sectors';
 import {
   animateEnemyMesh,
   buildCoreBeacon,
   buildEnemyMesh,
-  buildSkylineBackdrop,
   buildSpawnPortal,
   buildTowerMesh,
 } from '../procedural/MeshFactory';
+import { boxWithWorldUV, buildCityscape, CITY_FLOOR_Y, type Cityscape } from '../procedural/CityscapeFactory';
 import {
   createFluidPoolMaterial,
-  createSlicedSunsetMaterial,
+  HazeSunShader,
+  RetroFilmShader,
 } from '../procedural/ShaderLibrary';
 import {
   createCrackedErosionTexture,
@@ -64,12 +66,25 @@ interface DyingEnemyMesh {
 /** Above this many live VFX objects, death bursts shed debris so big AoE kills don't tank the frame rate. */
 const VFX_BUDGET = 700;
 
+/** Exponential fog: light on the board (~10%), heavy on the city below (60-90%) for depth. */
+const FOG_DENSITY = 0.0105;
+const RAIN_COUNT = 1400;
+const RAIN_VX = 2.5;
+const RAIN_VY = 17;
+/** Streak length, in seconds of fall. */
+const RAIN_STREAK = 0.05;
+const SPLASH_COUNT = 70;
+const SPLASH_LIFE = 0.32;
+
 export class SceneManager {
   public readonly renderer: THREE.WebGLRenderer;
   public readonly scene: THREE.Scene;
   public readonly camera: THREE.PerspectiveCamera;
   private readonly composer: EffectComposer;
   private readonly bloomPass: UnrealBloomPass;
+  private readonly filmPass: ShaderPass;
+  private readonly sunPass: ShaderPass;
+  private readonly cityscape: Cityscape;
 
   private readonly worldRoot = new THREE.Group();
   private tileMeshes: THREE.Mesh[] = [];
@@ -82,10 +97,13 @@ export class SceneManager {
   private activeVfx: ActiveVfx[] = [];
   private coreBeacon: THREE.Group;
   private coreLight: THREE.PointLight;
-  private sunsetMesh: THREE.Mesh;
-  private sunsetMat: THREE.ShaderMaterial;
   private fluidMat: THREE.ShaderMaterial;
-  private rainPoints: THREE.Points;
+  private rain: THREE.LineSegments;
+  private splashes: THREE.InstancedMesh;
+  private splashLife: Float32Array;
+  private readonly splashDummy = new THREE.Object3D();
+  /** The sector's own sun-top colour (Resonance zones tint it while active). */
+  private readonly sunTop = new THREE.Color('#ffd166');
   private hoverIndicator: THREE.Mesh;
   private rangeRing: THREE.Mesh;
   private gridTex: THREE.CanvasTexture | null = null;
@@ -162,7 +180,7 @@ export class SceneManager {
     this.scene = new THREE.Scene();
     this.skyTex = createVaporwaveSkyTexture('#1a0b3b', '#4d1b7d', '#ff6b9d');
     this.scene.background = this.skyTex;
-    this.scene.fog = new THREE.FogExp2('#24124a', 0.0085);
+    this.scene.fog = new THREE.FogExp2('#24124a', FOG_DENSITY);
 
     // Procedural PMREM environment map for Blade Runner wet-asphalt & chrome neon reflections (r187 compatible)
     this.setupVaporwaveEnvironment();
@@ -178,7 +196,17 @@ export class SceneManager {
 
     // Post-processing pipeline (r187 compatible) with selective Vaporwave bloom (only emissives bloom)
     this.composer = new EffectComposer(this.renderer);
+    // Depth textures on both ping-pong targets, so the haze sun can tell near geometry from far smog
+    for (const rt of [this.composer.renderTarget1, this.composer.renderTarget2]) {
+      rt.depthTexture = new THREE.DepthTexture(container.clientWidth, container.clientHeight);
+    }
     this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.sunPass = new ShaderPass(HazeSunShader);
+    this.sunPass.uniforms.uFogDensity.value = FOG_DENSITY;
+    this.sunPass.uniforms.cameraNear.value = this.camera.near;
+    this.sunPass.uniforms.cameraFar.value = this.camera.far;
+    this.sunPass.uniforms.uAspect.value = container.clientWidth / Math.max(1, container.clientHeight);
+    this.composer.addPass(this.sunPass);
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(container.clientWidth, container.clientHeight),
       0.42,
@@ -187,6 +215,10 @@ export class SceneManager {
     );
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
+    // Film/VHS grade after OutputPass, so it works on display-referred colour
+    this.filmPass = new ShaderPass(RetroFilmShader);
+    this.filmPass.uniforms.uResolution.value.set(container.clientWidth, container.clientHeight);
+    this.composer.addPass(this.filmPass);
 
     // Balanced Vaporwave × Blade Runner Lighting Rig (off mirror reflection vector)
     const hemi = new THREE.HemisphereLight('#d6a8ff', '#2b1b59', 1.35);
@@ -211,22 +243,19 @@ export class SceneManager {
     rimLight.position.set(20, 14, -18);
     this.scene.add(rimLight);
 
-    // Skyline & Vaporwave sliced sunset placed far on the horizon behind the skyline
-    const skyline = buildSkylineBackdrop();
-    skyline.position.set(GRID_SIZE / 2 - 0.5, 0, GRID_SIZE / 2 - 0.5);
-    this.scene.add(skyline);
+    // The megacity the board floats over (the camera looks down, so the city below is the backdrop)
+    this.cityscape = buildCityscape();
+    this.cityscape.group.position.set(GRID_SIZE / 2 - 0.5, 0, GRID_SIZE / 2 - 0.5);
+    this.scene.add(this.cityscape.group);
 
-    this.sunsetMat = createSlicedSunsetMaterial('#ffd166', '#ff006e');
-    this.sunsetMesh = new THREE.Mesh(new THREE.PlaneGeometry(24, 24), this.sunsetMat);
-    this.sunsetMesh.position.set(-42, 22, -42);
-    this.sunsetMesh.lookAt(GRID_SIZE / 2, 1, GRID_SIZE / 2);
-    this.scene.add(this.sunsetMesh);
+    // Rain streaks over the board, and splashes where they land
+    this.rain = this.createRain();
+    this.scene.add(this.rain);
+    this.splashLife = new Float32Array(SPLASH_COUNT);
+    this.splashes = this.createSplashes();
+    this.scene.add(this.splashes);
 
-    // Diagonal Blade Runner neon rain
-    this.rainPoints = this.createRain();
-    this.scene.add(this.rainPoints);
-
-    // Diorama Slab base
+    // Diorama slab: the board is the roof of an arcology that drops down into the city
     const slab = new THREE.Mesh(
       new THREE.BoxGeometry(GRID_SIZE + 0.9, 1.4, GRID_SIZE + 0.9),
       new THREE.MeshStandardMaterial({ color: '#1b1138', metalness: 0.65, roughness: 0.3 })
@@ -234,6 +263,25 @@ export class SceneManager {
     slab.position.set(GRID_SIZE / 2 - 0.5, -0.75, GRID_SIZE / 2 - 0.5);
     slab.receiveShadow = true;
     this.scene.add(slab);
+
+    const arcoH = -1.45 - CITY_FLOOR_Y;
+    const arcology = new THREE.Mesh(
+      boxWithWorldUV(GRID_SIZE - 0.2, arcoH, GRID_SIZE - 0.2),
+      this.cityscape.facadeMaterials[1]
+    );
+    arcology.position.set(GRID_SIZE / 2 - 0.5, -1.45 - arcoH / 2, GRID_SIZE / 2 - 0.5);
+    this.scene.add(arcology);
+    for (const [y, color] of [
+      [-3.2, '#ff4ecd'],
+      [-9.5, '#4cf6ff'],
+    ] as const) {
+      const band = new THREE.Mesh(
+        new THREE.BoxGeometry(GRID_SIZE + 0.05, 0.16, GRID_SIZE + 0.05),
+        new THREE.MeshBasicMaterial({ color })
+      );
+      band.position.set(GRID_SIZE / 2 - 0.5, y, GRID_SIZE / 2 - 0.5);
+      this.scene.add(band);
+    }
 
     const slabTrim = new THREE.Mesh(
       new THREE.BoxGeometry(GRID_SIZE + 1.05, 0.1, GRID_SIZE + 1.05),
@@ -282,7 +330,21 @@ export class SceneManager {
     try {
       const pmrem = new THREE.PMREMGenerator(this.renderer);
       const envScene = new THREE.Scene();
-      envScene.background = new THREE.Color('#2c1654');
+      envScene.background = new THREE.Color('#1c0f38');
+
+      // Neon signage ring at 15-45 degrees elevation: what the wet ground mirrors at the camera's angle
+      const neon = ['#4cf6ff', '#ff4ecd', '#ffb347', '#b46bff', '#34ffd2', '#ff2a85'];
+      for (let i = 0; i < 14; i++) {
+        const az = (i / 14) * Math.PI * 2 + (i % 3) * 0.2;
+        const el = 0.25 + (i % 4) * 0.16;
+        const strip = new THREE.Mesh(
+          new THREE.PlaneGeometry(i % 2 ? 1.2 : 5, i % 2 ? 6 : 0.8),
+          new THREE.MeshBasicMaterial({ color: new THREE.Color(neon[i % neon.length]).multiplyScalar(2.2), side: THREE.DoubleSide })
+        );
+        strip.position.set(Math.cos(az) * Math.cos(el) * 20, Math.sin(el) * 20, Math.sin(az) * Math.cos(el) * 20);
+        strip.lookAt(0, 0, 0);
+        envScene.add(strip);
+      }
 
       const panelCyan = new THREE.Mesh(
         new THREE.PlaneGeometry(18, 10),
@@ -310,30 +372,69 @@ export class SceneManager {
 
       this.envRT = pmrem.fromScene(envScene, 0.04);
       this.scene.environment = this.envRT.texture;
-      this.scene.environmentIntensity = 0.45;
+      this.scene.environmentIntensity = 0.55;
+      envScene.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          o.geometry.dispose();
+          (o.material as THREE.Material).dispose();
+        }
+      });
       pmrem.dispose();
     } catch {
       // Fallback safely if PMREM is unavailable
     }
   }
 
-  private createRain(): THREE.Points {
-    const count = 850;
-    const pos = new Float32Array(count * 3);
-    for (let i = 0; i < count; i++) {
-      pos[i * 3] = Math.random() * 44 - 10;
-      pos[i * 3 + 1] = Math.random() * 24;
-      pos[i * 3 + 2] = Math.random() * 44 - 10;
+  /** Rain as additive line streaks: bright at the falling head, fading to nothing at the tail. */
+  private createRain(): THREE.LineSegments {
+    const pos = new Float32Array(RAIN_COUNT * 6);
+    const col = new Float32Array(RAIN_COUNT * 6);
+    for (let i = 0; i < RAIN_COUNT; i++) {
+      const x = Math.random() * 44 - 10;
+      const y = Math.random() * 26;
+      const z = Math.random() * 44 - 10;
+      pos.set([x, y, z, x - RAIN_VX * RAIN_STREAK, y - RAIN_VY * RAIN_STREAK, z], i * 6);
+      const b = 0.22 + Math.random() * 0.38;
+      col.set([0.5 * b, 0.95 * b, 1.0 * b, 0, 0, 0], i * 6);
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    const mat = new THREE.PointsMaterial({
-      color: '#7ef9ff',
-      size: 0.13,
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    const mat = new THREE.LineBasicMaterial({
+      vertexColors: true,
       transparent: true,
-      opacity: 0.5,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
     });
-    return new THREE.Points(geo, mat);
+    const lines = new THREE.LineSegments(geo, mat);
+    lines.frustumCulled = false;
+    return lines;
+  }
+
+  private createSplashes(): THREE.InstancedMesh {
+    const geo = new THREE.RingGeometry(0.7, 1, 18);
+    geo.rotateX(-Math.PI / 2);
+    const mat = new THREE.MeshBasicMaterial({
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const mesh = new THREE.InstancedMesh(geo, mat, SPLASH_COUNT);
+    mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(SPLASH_COUNT * 3), 3);
+    mesh.frustumCulled = false;
+    const d = this.splashDummy;
+    for (let i = 0; i < SPLASH_COUNT; i++) {
+      this.splashLife[i] = Math.random() * SPLASH_LIFE;
+      d.position.set(Math.random() * (GRID_SIZE - 1), 0.27, Math.random() * (GRID_SIZE - 1));
+      d.updateMatrix();
+      mesh.setMatrixAt(i, d.matrix);
+    }
+    return mesh;
+  }
+
+  /** Turns the film/VHS grade on or off (it is the only full-screen post effect besides bloom). */
+  public setRetroFx(on: boolean): void {
+    this.filmPass.enabled = on;
   }
 
   private disposeObject(obj: THREE.Object3D): void {
@@ -418,9 +519,9 @@ export class SceneManager {
       sector.palette.sunBottom
     );
     this.scene.background = this.skyTex;
-    this.scene.fog = new THREE.FogExp2(sector.palette.fogColor, 0.0085);
-    this.sunsetMat.uniforms.uTopColor.value.set(sector.palette.sunTop);
-    this.sunsetMat.uniforms.uBottomColor.value.set(sector.palette.sunBottom);
+    this.scene.fog = new THREE.FogExp2(sector.palette.fogColor, FOG_DENSITY);
+    this.sunTop.set(sector.palette.sunTop);
+    this.sunPass.uniforms.uBottomColor.value.set(sector.palette.sunBottom);
 
     this.gridTex = createNeonGridTexture(sector.palette.gridLine, '#dcd2ff');
     this.pathTex = createPathChevronTexture('#4cf6ff');
@@ -484,6 +585,10 @@ export class SceneManager {
       mesh.scale.y = h;
       mesh.position.y = h * 0.5;
 
+      // Wet asphalt lanes are glossier than the deck plates, so they mirror the neon
+      const wet = t.kind === 'path' || t.kind === 'breached' || t.kind === 'spawn' || t.kind === 'core';
+      mat.roughness = wet ? 0.38 : 0.58;
+      mat.envMapIntensity = wet ? 1.7 : 1.0;
       if (t.kind === 'path') {
         mat.map = this.pathTex;
         mat.color.set('#241e4d');
@@ -956,18 +1061,18 @@ export class SceneManager {
   }
 
   public updateEffects(dt: number, time: number, zone: ResonanceZone): void {
-    this.sunsetMat.uniforms.uTime.value = time;
     this.fluidMat.uniforms.uTime.value = time;
 
     // Bloom & atmosphere shift per Resonance Zone
     if (zone === 'dark') {
       this.bloomPass.strength = 0.5;
-      this.sunsetMat.uniforms.uTopColor.value.set('#ff2a85');
+      this.sunPass.uniforms.uTopColor.value.set('#ff2a85');
     } else if (zone === 'light') {
       this.bloomPass.strength = 0.52;
-      this.sunsetMat.uniforms.uTopColor.value.set('#ffe270');
+      this.sunPass.uniforms.uTopColor.value.set('#ffe270');
     } else {
       this.bloomPass.strength = 0.42;
+      this.sunPass.uniforms.uTopColor.value.copy(this.sunTop);
     }
     if (this.bloomKick > 0) {
       this.bloomKick = Math.max(0, this.bloomKick - dt * 1.6);
@@ -997,18 +1102,54 @@ export class SceneManager {
       bar.group.quaternion.copy(this.camera.quaternion);
     }
 
-    // Rain animation
-    const posAttr = this.rainPoints.geometry.getAttribute('position') as THREE.BufferAttribute;
-    for (let i = 0; i < posAttr.count; i++) {
-      let y = posAttr.getY(i) - dt * 16;
-      let x = posAttr.getX(i) - dt * 2.5;
-      if (y < 0) {
-        y = 24;
+    this.cityscape.update(time, dt);
+    this.sunPass.uniforms.uTime.value = time;
+    this.filmPass.uniforms.uTime.value = time;
+    this.filmPass.uniforms.uGlitch.value = Math.min(1, this.shakeTrauma * this.shakeTrauma * 1.4 + this.bloomKick * 0.25);
+
+    // Rain streaks
+    const posAttr = this.rain.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const rp = posAttr.array as Float32Array;
+    for (let i = 0; i < RAIN_COUNT; i++) {
+      const o = i * 6;
+      let x = rp[o] - dt * RAIN_VX;
+      let y = rp[o + 1] - dt * RAIN_VY;
+      let z = rp[o + 2];
+      if (y < 0.25) {
+        y = 26;
         x = Math.random() * 44 - 10;
+        z = Math.random() * 44 - 10;
       }
-      posAttr.setXY(i, x, y);
+      rp[o] = x;
+      rp[o + 1] = y;
+      rp[o + 2] = z;
+      rp[o + 3] = x + RAIN_VX * RAIN_STREAK;
+      rp[o + 4] = y + RAIN_VY * RAIN_STREAK;
+      rp[o + 5] = z;
     }
     posAttr.needsUpdate = true;
+
+    // Splashes: rings that spread and fade at random spots on the board
+    const sd = this.splashDummy;
+    const sc = this.splashes.instanceColor!;
+    for (let i = 0; i < SPLASH_COUNT; i++) {
+      this.splashLife[i] += dt;
+      if (this.splashLife[i] > SPLASH_LIFE) {
+        this.splashLife[i] = 0;
+        sd.position.set(Math.random() * (GRID_SIZE - 1), 0.27, Math.random() * (GRID_SIZE - 1));
+      } else {
+        this.splashes.getMatrixAt(i, sd.matrix);
+        sd.position.setFromMatrixPosition(sd.matrix);
+      }
+      const p = this.splashLife[i] / SPLASH_LIFE;
+      sd.scale.setScalar(0.03 + p * 0.17);
+      sd.updateMatrix();
+      this.splashes.setMatrixAt(i, sd.matrix);
+      const k = (1 - p) * 0.32;
+      sc.setXYZ(i, 0.55 * k, 0.9 * k, 1.0 * k);
+    }
+    this.splashes.instanceMatrix.needsUpdate = true;
+    sc.needsUpdate = true;
 
     // Killed enemies pop (swell + flash), core arrivals sink away
     const stillDying: DyingEnemyMesh[] = [];
@@ -1174,9 +1315,13 @@ export class SceneManager {
     this.renderer.setSize(width, height);
     this.composer.setSize(width, height);
     this.bloomPass.resolution.set(width, height);
+    this.filmPass.uniforms.uResolution.value.set(width, height);
+    this.sunPass.uniforms.uAspect.value = width / Math.max(1, height);
   }
 
   public render(): void {
+    // RenderPass draws into the composer's read buffer, so its depth texture holds this frame's depth
+    this.sunPass.uniforms.tDepth.value = this.composer.readBuffer.depthTexture;
     this.composer.render();
   }
 
@@ -1192,7 +1337,7 @@ export class SceneManager {
     this.roughTex?.dispose();
     this.skyTex?.dispose();
     this.fluidMat.dispose();
-    this.sunsetMat.dispose();
+    this.cityscape.dispose();
     this.envRT?.dispose();
     this.composer.dispose();
     this.renderer.dispose();
