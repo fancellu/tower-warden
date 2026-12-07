@@ -65,7 +65,7 @@ describe('Tower fusion', () => {
     expect(towers.towers).toHaveLength(4);
   });
 
-  it('Mobius Gate takes the pylon\'s lane tile, stops blocking it, and loops each enemy at most twice', () => {
+  it('Mobius Gate takes the pylon\'s lane tile, stops blocking it, and loops each enemy at most three times', () => {
     const { grid, flow, towers, enemies } = setup();
     // Lane row 8 runs west from x=14; pad (8,7) sits just north of lane tile (8,8)
     const warp = maxTower(towers, grid, 'warp', 8, 7);
@@ -89,8 +89,8 @@ describe('Tower fusion', () => {
       last = { x: e.x, z: e.z };
       passed = Math.abs(e.z - 8) < 0.3 && e.x <= 6.5;
     }
-    // Two loops back up the lane, then it is let through
-    expect(flings).toBe(2);
+    // Three loops back up the lane, then it is let through
+    expect(flings).toBe(3);
     expect(e.x).toBeLessThanOrEqual(6.5);
   });
 

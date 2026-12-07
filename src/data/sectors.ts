@@ -31,6 +31,8 @@ export interface SectorDef {
   difficulty: number;
   startingCredits: number;
   startingHp: number;
+  /** Multiplies every enemy's HP in this sector (on top of the per-wave scaling). Main difficulty knob. */
+  enemyHpMult: number;
   clearShardBonus: number;
   palette: SectorPalette;
   /** 24 rows of 24 chars:
@@ -68,7 +70,9 @@ function buildWaves(sectorIndex: number): WaveDef[] {
       groups.push({ enemyId: 'splitter', count: Math.round(5 * scale), interval: 1.1, delay: 2.0 });
       groups.push({ enemyId: 'manta', count: Math.round(4 * scale), interval: 1.2, delay: 4.0 });
     } else if (w === 5) {
-      const bossId = bossOrder[sectorIndex % bossOrder.length];
+      // The air boss is a finale only: at wave 5 anti-air is still thin, so it made a wall
+      const pick = bossOrder[sectorIndex % bossOrder.length];
+      const bossId: EnemyId = pick === 'prism_leviathan' ? 'tidal_overlord' : pick;
       groups.push({ enemyId: 'droplet', count: Math.round(12 * scale), interval: 0.55, delay: 0 });
       groups.push({ enemyId: bossId, count: 1, interval: 1.0, delay: 3.5 });
       groups.push({ enemyId: 'drone', count: Math.round(6 * scale), interval: 0.85, delay: 5.0 });
@@ -117,6 +121,7 @@ export const SECTORS: SectorDef[] = [
     difficulty: 1,
     startingCredits: 300,
     startingHp: 25,
+    enemyHpMult: 1.6,
     clearShardBonus: 45,
     palette: {
       gridLine: '#00f0ff',
@@ -161,6 +166,7 @@ export const SECTORS: SectorDef[] = [
     difficulty: 2,
     startingCredits: 330,
     startingHp: 25,
+    enemyHpMult: 1.4,
     clearShardBonus: 65,
     palette: {
       gridLine: '#34ffd2',
@@ -205,6 +211,7 @@ export const SECTORS: SectorDef[] = [
     difficulty: 3,
     startingCredits: 360,
     startingHp: 22,
+    enemyHpMult: 1.5,
     clearShardBonus: 85,
     palette: {
       gridLine: '#ff7b29',
@@ -249,6 +256,7 @@ export const SECTORS: SectorDef[] = [
     difficulty: 4,
     startingCredits: 400,
     startingHp: 20,
+    enemyHpMult: 1.1,
     clearShardBonus: 110,
     palette: {
       gridLine: '#a855f7',
@@ -293,6 +301,7 @@ export const SECTORS: SectorDef[] = [
     difficulty: 5,
     startingCredits: 450,
     startingHp: 20,
+    enemyHpMult: 1.15,
     clearShardBonus: 150,
     palette: {
       gridLine: '#ff2a85',

@@ -1,5 +1,5 @@
 import { META_MODULES } from '../data/metaModules';
-import { SECTORS, type SectorDef } from '../data/sectors';
+import { SECTORS, type SectorDef, type WaveDef } from '../data/sectors';
 import {
   EVOLVED_TOWER_DEFS,
   fusionsFor,
@@ -217,43 +217,47 @@ export class GameEngine {
       // Launching a wave is a commitment to play: never leave it frozen behind a pause.
       this.paused = false;
       this.modalAutoPaused = false;
-
-      // Progressive tower milestone unlocking by wave number
-      const newlyUnlocked: string[] = [];
-      for (const def of TOWER_LIST) {
-        if (def.unlockWave <= res.wave.waveNumber && this.meta.unlockTower(def.id)) {
-          newlyUnlocked.push(def.name);
-        }
-      }
-
-      if (newlyUnlocked.length > 0) {
-        this.audio.playBuild();
-        this.setAlert(`NEW TOWER UNLOCKED: ${newlyUnlocked.join(', ')}!`, 4.5);
-      } else if (res.wave.isBossWave) {
-        this.audio.playBossHorn();
-        this.setAlert(`WARNING: ${res.wave.title} INBOUND`, 5.0);
-      } else {
-        this.setAlert(`${res.wave.title} DEPLOYED`, 3.0);
-      }
-
-      if (res.wave.waveNumber === 1) {
-        this.coachTip =
-          'TIP: Ground enemies leave glowing digital fluid that pools & erodes pink ridges. Press [SPACE] anytime to pause & plan.';
-      } else if (res.wave.waveNumber === 2) {
-        this.coachTip =
-          'TESLA COIL UNLOCKED! It arcs +2 extra targets through pooled fluid and hits Air Drones coming in Wave 3.';
-      } else if (res.wave.waveNumber === 3) {
-        this.coachTip =
-          'AIR INBOUND! Drones & Holo-Mantas fly over walls (note their ground shadow & altitude tether) — counter with Cryo [1] or Tesla [4]. Synth-Resin [2] unlocked to protect ridges!';
-      } else if (res.wave.waveNumber === 5) {
-        this.coachTip =
-          'BOSS WAVE! Build an Aegis Beacon to reveal cloaked bosses and shield towers from EMP disables.';
-      } else {
-        this.coachTip = null;
-      }
-
-      this.syncHudImmediate();
+      this.onWaveStarted(res.wave);
     }
+  }
+
+  /** Unlocks, alerts and coach tips for a wave that just began (launched by hand or by the countdown). */
+  private onWaveStarted(wave: WaveDef): void {
+    // Progressive tower milestone unlocking by wave number
+    const newlyUnlocked: string[] = [];
+    for (const def of TOWER_LIST) {
+      if (def.unlockWave <= wave.waveNumber && this.meta.unlockTower(def.id)) {
+        newlyUnlocked.push(def.name);
+      }
+    }
+
+    if (newlyUnlocked.length > 0) {
+      this.audio.playBuild();
+      this.setAlert(`NEW TOWER UNLOCKED: ${newlyUnlocked.join(', ')}!`, 4.5);
+    } else if (wave.isBossWave) {
+      this.audio.playBossHorn();
+      this.setAlert(`WARNING: ${wave.title} INBOUND`, 5.0);
+    } else {
+      this.setAlert(`${wave.title} DEPLOYED`, 3.0);
+    }
+
+    if (wave.waveNumber === 1) {
+      this.coachTip =
+        'TIP: Ground enemies leave glowing digital fluid that pools & erodes pink ridges. Press [SPACE] anytime to pause & plan.';
+    } else if (wave.waveNumber === 2) {
+      this.coachTip =
+        'TESLA COIL UNLOCKED! It arcs +2 extra targets through pooled fluid and hits Air Drones coming in Wave 3.';
+    } else if (wave.waveNumber === 3) {
+      this.coachTip =
+        'AIR INBOUND! Drones & Holo-Mantas fly over walls (note their ground shadow & altitude tether) — counter with Cryo [1] or Tesla [4]. Synth-Resin [2] unlocked to protect ridges!';
+    } else if (wave.waveNumber === 5) {
+      this.coachTip =
+        'BOSS WAVE! Build an Aegis Beacon to reveal cloaked bosses and shield towers from EMP disables.';
+    } else {
+      this.coachTip = null;
+    }
+
+    this.syncHudImmediate();
   }
 
   private handleGridHover(x: number | null, z: number | null): void {
@@ -658,7 +662,7 @@ export class GameEngine {
         this.sectorRewards = { clearBonus, salvageCredits, salvageShards };
         this.setAlert(`SECTOR CLEARED! +${clearBonus + salvageShards} Shards`, 6.0);
       }
-    });
+    }, (wave) => this.onWaveStarted(wave));
 
     // 2. Digital-fluid & erosion step
     const tidalPresent = this.enemies.enemies.some(

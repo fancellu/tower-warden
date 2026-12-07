@@ -83,9 +83,9 @@ interface Infection {
   z: number;
 }
 
-const INFECTION_ARC_DAMAGE = 30;
+const INFECTION_ARC_DAMAGE = 45;
 const INFECTION_ARC_RANGE = 2.6;
-const MAX_MOBIUS_LOOPS = 2;
+const MAX_MOBIUS_LOOPS = 3;
 
 let nextTowerUid = 1;
 
@@ -407,10 +407,8 @@ export class TowerSystem {
         continue;
       }
 
-      if (t.def.id === 'chrono') {
-        this.updateChrono(t, dt, enemySys);
-        continue;
-      }
+      // Chrono Anchor runs its time stop, then fires its inherited Aegis pulse below
+      if (t.def.id === 'chrono') this.updateChrono(t, dt, enemySys);
 
       const stats = this.getStats(t);
       if (stats.fireRate <= 0) continue;
@@ -573,6 +571,7 @@ export class TowerSystem {
       e.x = dest.x;
       e.z = dest.z;
       this.mobiusLoops.set(e.id, loops + 1);
+      e.stunTimer = Math.max(e.stunTimer, 0.8);
       t.evoTimer = 0.2;
       const dmg = applyDamageToEnemy(e, { amount: stats.damage, type: 'control' }, mods, grid, enemySys.enemies, onShatter, () => t.kills++);
       t.damageDealt += dmg;

@@ -12,7 +12,16 @@ npm run build        # typecheck + vite build -> dist/
 
 npx vitest run src/sim/__tests__/fluidErosion.test.ts   # single test file
 npx vitest run -t "Warp Gate"                            # single test by name
+
+npm run balance                                          # bots play every sector headless (vite-node), report win%/HP left
+npm run balance -- --sweep                               # + each sector's breaking point (enemy-HP multiplier bots survive)
+npm run balance -- --fusion --sector 1                   # each fusion recipe vs its two unfused T3 towers
+npm run balance -- --seeds 12 --sectors 0,3 --profiles expert,casual --verbose
 ```
+
+### Balance tooling
+
+`src/sim/HeadlessGame.ts` is a render-free copy of `GameEngine.stepSimulation` and its player actions (place/upgrade/fuse/powers). **When you change the engine's sim step or wave/credit/unlock rules, mirror it there**, or bot results drift from the real game. `src/sim/bot/` holds the scripted player (`BalanceBot`, profiles `expert`/`nofuse`/`solid`/`casual`), the seeded runner (it swaps `Math.random` for a seeded PRNG) and the CLI. Bots play with no meta modules, so the real game (with passives/actives) is easier than the bots' numbers. Difficulty knobs: per-sector `enemyHpMult` in `data/sectors.ts`, plus the per-wave HP ramp in `WaveDirector.update`.
 
 There is no linter. Tests live only in `src/sim/__tests__/` and cover only the headless simulation — they must not import Three.js, React, or anything touching the DOM. Tests use hard-coded tile coordinates from `SECTORS[0]`'s layout (e.g. path `(5,8)` next to ridge `(5,7)`, wall `(7,4)`), so editing sector 01's layout will likely break them. Construct `MetaSystem` with `createInitialMetaState()` in tests to bypass `localStorage`.
 

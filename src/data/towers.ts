@@ -296,7 +296,7 @@ export const EVOLVED_TOWER_DEFS: Record<EvolvedTowerId, TowerDef<EvolvedTowerId>
     description:
       'Flash-freezes pooled fluid in range, then lightning conducts through the ice: every enemy standing on frozen ground is struck. Chains never weaken against frozen or chilled targets.',
     erosionNote: 'Keeps pools in range frozen solid, halting their erosion.',
-    stats: { cost: 0, damage: 72, range: 5.4, fireRate: 1.4, chainCount: 6, slowFactor: 0.5, freezeDuration: 1.2 },
+    stats: { cost: 0, damage: 115, range: 5.6, fireRate: 1.7, chainCount: 8, slowFactor: 0.5, freezeDuration: 1.2 },
   }),
   thermocline: evolved({
     id: 'thermocline',
@@ -305,14 +305,14 @@ export const EVOLVED_TOWER_DEFS: Record<EvolvedTowerId, TowerDef<EvolvedTowerId>
     color: '#ff9f7a',
     accentColor: '#9ef9ff',
     canHitGround: true,
-    canHitAir: false,
+    canHitAir: true,
     canDetectCloak: false,
     placeOnPath: false,
     evolvedFrom: ['cryo', 'napalm'],
     description:
       'Alternates ice and fire shells. Fire on a chilled enemy, or ice on a burning one, causes THERMAL FRACTURE: double damage and armor stripped to zero.',
     erosionNote: 'Fire shells boil pools away; ice shells freeze them.',
-    stats: { cost: 0, damage: 95, range: 5.4, fireRate: 1.2, aoeRadius: 2.3, slowFactor: 0.6, freezeDuration: 1.8, dotDps: 45, dotDuration: 4 },
+    stats: { cost: 0, damage: 150, range: 5.6, fireRate: 1.4, aoeRadius: 2.6, slowFactor: 0.6, freezeDuration: 1.8, dotDps: 60, dotDuration: 4 },
   }),
   railgun: evolved({
     id: 'railgun',
@@ -328,7 +328,7 @@ export const EVOLVED_TOWER_DEFS: Record<EvolvedTowerId, TowerDef<EvolvedTowerId>
     description:
       'Charges, then fires a plasma lance that pierces EVERY enemy on a long line (ground and air), stuns them briefly and leaves a burning trail.',
     erosionNote: 'The trail boils off all pooled fluid it crosses.',
-    stats: { cost: 0, damage: 330, range: 7.5, fireRate: 0.42, hazardDps: 40, hazardDuration: 3 },
+    stats: { cost: 0, damage: 520, range: 7.5, fireRate: 0.55, hazardDps: 60, hazardDuration: 3 },
   }),
   foundry: evolved({
     id: 'foundry',
@@ -344,7 +344,7 @@ export const EVOLVED_TOWER_DEFS: Record<EvolvedTowerId, TowerDef<EvolvedTowerId>
     description:
       'Lobs molten resin that sets into burning tar pools: enemies wading through are slowed hard and set alight.',
     erosionNote: 'Re-casts eroded walls & ridges nearby and resin-coats them.',
-    stats: { cost: 0, damage: 60, range: 4.8, fireRate: 0.7, aoeRadius: 1.6, slowFactor: 0.65, hazardDps: 32, hazardDuration: 4.5 },
+    stats: { cost: 0, damage: 120, range: 5.2, fireRate: 0.95, aoeRadius: 2.0, slowFactor: 0.65, hazardDps: 65, hazardDuration: 4.5 },
   }),
   botnet: evolved({
     id: 'botnet',
@@ -360,7 +360,7 @@ export const EVOLVED_TOWER_DEFS: Record<EvolvedTowerId, TowerDef<EvolvedTowerId>
     description:
       'Infects targets. Infected enemies zap and infect their neighbours, and the infection jumps on when its host dies. Up to 12 hosts at once.',
     erosionNote: 'Corrodes armor across whole swarms before they reach the walls.',
-    stats: { cost: 0, damage: 34, range: 5.0, fireRate: 1.2, dotDps: 40, dotDuration: 8, chainCount: 12, abilityInterval: 0.8 },
+    stats: { cost: 0, damage: 70, range: 5.4, fireRate: 1.8, dotDps: 75, dotDuration: 8, chainCount: 16, abilityInterval: 0.6 },
   }),
   mobius: evolved({
     id: 'mobius',
@@ -374,9 +374,9 @@ export const EVOLVED_TOWER_DEFS: Record<EvolvedTowerId, TowerDef<EvolvedTowerId>
     placeOnPath: true,
     evolvedFrom: ['hardlight', 'warp'],
     description:
-      'A portal in the lane. Enemies that walk through are flung far back down the path, up to twice each, so the lane loops on itself. Bosses are slowed instead.',
+      'A portal in the lane. Enemies that walk through are flung far back down the path and dazed, up to three times each, so the lane loops on itself. Bosses are slowed instead.',
     erosionNote: 'Doesn\'t block the lane, so fluid flows freely.',
-    stats: { cost: 0, damage: 40, range: 0.6, fireRate: 0, warpMassLimit: 6, warpStepsBack: 9 },
+    stats: { cost: 0, damage: 120, range: 0.6, fireRate: 0, warpMassLimit: 6, warpStepsBack: 14 },
   }),
   chrono: evolved({
     id: 'chrono',
@@ -390,9 +390,9 @@ export const EVOLVED_TOWER_DEFS: Record<EvolvedTowerId, TowerDef<EvolvedTowerId>
     placeOnPath: false,
     evolvedFrom: ['aegis', 'warp'],
     description:
-      'Bends time in its field: enemies inside crawl, towers inside fire 35% faster, and every 9s time stops for everything in the field.',
+      'Bends time in its field: enemies inside crawl, towers inside fire 60% faster, and every 6s time stops for everything in the field. Keeps the Aegis pulse, range aura and cloak sight.',
     erosionNote: 'Slowed swarms deposit less fluid per tile they pass.',
-    stats: { cost: 0, damage: 0, range: 4.2, fireRate: 0, fieldSlow: 0.45, hasteMult: 1.35, abilityInterval: 9 },
+    stats: { cost: 0, damage: 70, range: 5.0, fireRate: 2.0, fieldSlow: 0.55, hasteMult: 1.6, abilityInterval: 6, rangeAuraBonus: 0.22 },
   }),
   helios: evolved({
     id: 'helios',
@@ -408,7 +408,7 @@ export const EVOLVED_TOWER_DEFS: Record<EvolvedTowerId, TowerDef<EvolvedTowerId>
     description:
       'Keeps the Aegis range aura and cloak sight, and calls orbital strikes on the densest cluster. Strikes grow stronger the more LIGHT your Resonance.',
     erosionNote: 'Each strike scorches pooled fluid off the impact zone.',
-    stats: { cost: 0, damage: 190, range: 6.5, fireRate: 0.17, aoeRadius: 2.2, dotDps: 30, dotDuration: 3, rangeAuraBonus: 0.22 },
+    stats: { cost: 0, damage: 320, range: 6.8, fireRate: 0.3, aoeRadius: 2.6, dotDps: 50, dotDuration: 3, rangeAuraBonus: 0.22 },
   }),
 };
 

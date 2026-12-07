@@ -56,7 +56,9 @@ export class WaveDirector {
     sector: SectorDef,
     grid: GridMap,
     enemySys: EnemySystem,
-    onWaveCleared: (wave: WaveDef) => void
+    onWaveCleared: (wave: WaveDef) => void,
+    /** Called when the intermission countdown launches the next wave by itself. */
+    onAutoStart?: (wave: WaveDef) => void
   ): void {
     if (this.sectorComplete) return;
 
@@ -65,13 +67,14 @@ export class WaveDirector {
       if (this.currentWaveIndex >= 0) {
         this.intermissionTimer -= dt;
         if (this.intermissionTimer <= 0) {
-          this.startNextWave(sector);
+          const res = this.startNextWave(sector);
+          if (res.started && res.wave) onAutoStart?.(res.wave);
         }
       }
       return;
     }
 
-    const hpMultiplier = 1 + this.currentWaveIndex * 0.14 + sector.index * 0.2;
+    const hpMultiplier = (1 + this.currentWaveIndex * 0.14 + sector.index * 0.2) * sector.enemyHpMult;
     const remaining: ScheduledSpawn[] = [];
     for (const item of this.spawnQueue) {
       item.timeRemaining -= dt;
