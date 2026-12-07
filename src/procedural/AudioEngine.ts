@@ -12,6 +12,8 @@ export class AudioEngine {
   private musicTimer: number | null = null;
   private currentZone: ResonanceZone = 'neutral';
   private bossActive = false;
+  private lastDeathSfx = -1;
+  private noiseBuffer: AudioBuffer | null = null;
 
   public unlock(): void {
     if (typeof window === 'undefined') return;
@@ -199,6 +201,137 @@ export class AudioEngine {
     gain.connect(this.sfxGain);
     osc.start(now);
     osc.stop(now + 0.16);
+  }
+
+  /**
+   * Enemy death: a filtered noise crack over a falling sine thump, deeper and longer for big
+   * enemies and bosses. Throttled so a swarm wiped by one AoE reads as one hit, not a buzz.
+   */
+  public playEnemyDeath(isBoss: boolean, scale: number): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    if (!isBoss && now - this.lastDeathSfx < 0.06) return;
+    this.lastDeathSfx = now;
+
+    const dur = isBoss ? 1.1 : 0.16 + scale * 0.18;
+    const vol = isBoss ? 0.32 : 0.09 + scale * 0.08;
+
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.getNoiseBuffer(this.ctx);
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(isBoss ? 2400 : 5200 - scale * 2600, now);
+    filter.frequency.exponentialRampToValueAtTime(isBoss ? 120 : 400, now + dur);
+    const nGain = this.ctx.createGain();
+    nGain.gain.setValueAtTime(vol, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    noise.connect(filter);
+    filter.connect(nGain);
+    nGain.connect(this.sfxGain);
+    noise.start(now);
+    noise.stop(now + dur + 0.02);
+
+    const thump = this.ctx.createOscillator();
+    thump.type = 'sine';
+    thump.frequency.setValueAtTime(isBoss ? 140 : 320 - scale * 160, now);
+    thump.frequency.exponentialRampToValueAtTime(isBoss ? 28 : 55, now + dur * 0.8);
+    const tGain = this.ctx.createGain();
+    tGain.gain.setValueAtTime(vol * 1.3, now);
+    tGain.gain.exponentialRampToValueAtTime(0.001, now + dur * 0.8);
+    thump.connect(tGain);
+    tGain.connect(this.sfxGain);
+    thump.start(now);
+    thump.stop(now + dur);
+  }
+
+  private getNoiseBuffer(ctx: AudioContext): AudioBuffer {
+    if (!this.noiseBuffer) {
+      const len = Math.floor(ctx.sampleRate * 2.5);
+      this.noiseBuffer = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = this.noiseBuffer.getChannelData(0);
+      for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+    }
+    return this.noiseBuffer;
+  }
+
+  /** Filtered noise with a cutoff sweep, starting `at` seconds from now. */
+  private noiseSweep(at: number, dur: number, f0: number, f1: number, vol: number, type: BiquadFilterType = 'lowpass'): void {
+    if (!this.ctx || !this.sfxGain) return;
+    const t0 = this.ctx.currentTime + at;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.getNoiseBuffer(this.ctx);
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = type;
+    filter.frequency.setValueAtTime(f0, t0);
+    filter.frequency.exponentialRampToValueAtTime(f1, t0 + dur);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(vol, t0);
+    g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+    src.connect(filter);
+    filter.connect(g);
+    g.connect(this.sfxGain);
+    src.start(t0);
+    src.stop(t0 + dur + 0.02);
+  }
+
+  /** Oscillator pitch sweep with optional attack, starting `at` seconds from now. */
+  private sweep(at: number, dur: number, f0: number, f1: number, type: OscillatorType, vol: number, attack = 0.005): void {
+    if (!this.ctx || !this.sfxGain) return;
+    const t0 = this.ctx.currentTime + at;
+    const osc = this.ctx.createOscillator();
+    osc.type = type;
+    osc.frequency.setValueAtTime(f0, t0);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t0 + dur);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(vol, t0 + attack);
+    g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+    osc.connect(g);
+    g.connect(this.sfxGain);
+    osc.start(t0);
+    osc.stop(t0 + dur + 0.02);
+  }
+
+  /** Signature sound for each Resonance power / active module. */
+  public playPower(kind: 'orbital' | 'surge' | 'emp' | 'eclipse' | 'restore' | 'overclock'): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    switch (kind) {
+      case 'orbital':
+        // Charge whine, then a heavy boom with a bright shimmer tail
+        this.sweep(0, 0.14, 500, 2400, 'sine', 0.12);
+        this.noiseSweep(0.1, 1.5, 3800, 90, 0.42);
+        this.sweep(0.1, 1.0, 110, 28, 'sine', 0.5);
+        this.sweep(0.1, 0.8, 1400, 500, 'triangle', 0.08, 0.02);
+        break;
+      case 'surge':
+        // Inhale (rising filtered noise), then a crackling electric slam
+        this.noiseSweep(0, 0.22, 300, 3000, 0.18, 'bandpass');
+        this.sweep(0.22, 0.55, 1600, 50, 'sawtooth', 0.16);
+        this.noiseSweep(0.22, 0.6, 6000, 300, 0.3, 'highpass');
+        this.sweep(0.22, 0.7, 90, 30, 'sine', 0.45);
+        break;
+      case 'emp':
+        this.sweep(0, 0.9, 900, 40, 'square', 0.1);
+        this.noiseSweep(0, 0.5, 8000, 1200, 0.22, 'highpass');
+        this.sweep(0, 0.6, 140, 35, 'sine', 0.4);
+        break;
+      case 'eclipse':
+        // Ominous drone, then a deep blast
+        this.sweep(0, 1.8, 55, 32, 'sawtooth', 0.18, 0.15);
+        this.sweep(0, 1.8, 82, 49, 'sawtooth', 0.1, 0.15);
+        this.noiseSweep(0.18, 1.8, 2600, 60, 0.45);
+        this.sweep(0.18, 1.4, 120, 25, 'sine', 0.55);
+        break;
+      case 'restore':
+        // Ascending chime arpeggio over a soft swell
+        [523, 659, 784, 1046, 1318].forEach((f, i) => this.sweep(i * 0.07, 0.6, f, f * 1.01, 'sine', 0.1, 0.01));
+        this.noiseSweep(0, 1.0, 1200, 5000, 0.06, 'bandpass');
+        break;
+      case 'overclock':
+        this.sweep(0, 0.5, 110, 880, 'sawtooth', 0.12, 0.02);
+        [0.12, 0.2, 0.28, 0.36].forEach((t, i) => this.sweep(t, 0.06, 1200 + i * 300, 1300 + i * 300, 'square', 0.05));
+        break;
+    }
   }
 
   public playBuild(): void {

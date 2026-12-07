@@ -28,14 +28,41 @@ import { GRID_SIZE, type GridMap } from '../sim/GridMap';
 import type { ResonanceZone } from '../sim/ResonanceSystem';
 import type { TowerAttackVisual, TowerInstance } from '../sim/TowerSystem';
 
-interface ActiveVfx {
+export interface ActiveVfx {
   obj: THREE.Object3D;
   life: number;
   maxLife: number;
   vx?: number;
   vy?: number;
   vz?: number;
+  /** Seconds before the effect appears (staggered boss explosions). */
+  delay?: number;
+  /** Downward acceleration for debris. */
+  gravity?: number;
+  /** Debris bounces off, then settles on, this height. */
+  floorY?: number;
+  /** Spin speed (rad/s); defaults to 8 for moving particles. */
+  spin?: number;
+  /** Uniform scale animated from -> to over the effect's life (ease-out). */
+  scaleFrom?: number;
+  scaleTo?: number;
+  /** Opacity curve: 1 = linear fade, >1 = fast fade (flashes), 0 = hold then fade in the last 35%. */
+  fadePow?: number;
+  baseOpacity?: number;
+  /** Custom per-frame animation, run after the built-in motion/scale/fade. p = progress 0..1. */
+  update?: (fx: ActiveVfx, p: number, dt: number) => void;
 }
+
+/** A removed enemy mesh playing its exit: 'pop' when killed, 'sink' when it reached the core. */
+interface DyingEnemyMesh {
+  grp: THREE.Group;
+  life: number;
+  maxLife: number;
+  mode: 'pop' | 'sink';
+}
+
+/** Above this many live VFX objects, death bursts shed debris so big AoE kills don't tank the frame rate. */
+const VFX_BUDGET = 700;
 
 export class SceneManager {
   public readonly renderer: THREE.WebGLRenderer;
@@ -76,6 +103,8 @@ export class SceneManager {
   private readonly sharedSparkGeo = new THREE.OctahedronGeometry(1, 0);
   private readonly sharedDamageBgGeo = new THREE.PlaneGeometry(0.76, 0.1);
   private readonly sharedDamageFillGeo = new THREE.PlaneGeometry(0.72, 0.07);
+  private readonly sharedSplatGeo = new THREE.CircleGeometry(1, 18);
+  private readonly sharedShockGeo = new THREE.RingGeometry(0.82, 1.0, 36);
   private readonly sharedGeos = new Set<THREE.BufferGeometry>([
     this.sharedTileGeo,
     this.sharedFluidGeo,
@@ -85,7 +114,19 @@ export class SceneManager {
     this.sharedSparkGeo,
     this.sharedDamageBgGeo,
     this.sharedDamageFillGeo,
+    this.sharedSplatGeo,
+    this.sharedShockGeo,
   ]);
+  private dyingEnemies: DyingEnemyMesh[] = [];
+  /** Enemy ids killed since the last syncEnemies: their meshes pop instead of sinking into the core. */
+  private killedEnemyIds = new Set<number>();
+  /** Camera shake "trauma" (0..1); offset scales with its square and decays over time. */
+  private shakeTrauma = 0;
+  /** Full-screen additive flash overlay for big power activations. */
+  private readonly screenFlash: HTMLDivElement;
+  private screenFlashLevel = 0;
+  /** Extra bloom strength that decays back to the zone's base level. */
+  private bloomKick = 0;
 
   // Isometric camera rig
   public camTarget = new THREE.Vector3(GRID_SIZE / 2 - 0.5, 0, GRID_SIZE / 2 - 0.5);
@@ -107,6 +148,16 @@ export class SceneManager {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     container.appendChild(this.renderer.domElement);
+
+    this.screenFlash = document.createElement('div');
+    Object.assign(this.screenFlash.style, {
+      position: 'absolute',
+      inset: '0',
+      pointerEvents: 'none',
+      mixBlendMode: 'screen',
+      opacity: '0',
+    });
+    container.appendChild(this.screenFlash);
 
     this.scene = new THREE.Scene();
     this.skyTex = createVaporwaveSkyTexture('#1a0b3b', '#4d1b7d', '#ff6b9d');
@@ -332,6 +383,16 @@ export class SceneManager {
       this.worldRoot.remove(grp);
       this.disposeObject(grp);
     }
+    for (const d of this.dyingEnemies) {
+      this.worldRoot.remove(d.grp);
+      this.disposeObject(d.grp);
+    }
+    this.dyingEnemies = [];
+    this.killedEnemyIds.clear();
+    this.shakeTrauma = 0;
+    this.bloomKick = 0;
+    this.screenFlashLevel = 0;
+    this.screenFlash.style.opacity = '0';
     for (const fx of this.activeVfx) {
       this.worldRoot.remove(fx.obj);
       this.disposeObject(fx.obj);
@@ -634,11 +695,162 @@ export class SceneManager {
 
     for (const [id, grp] of this.enemyMeshes.entries()) {
       if (!aliveIds.has(id)) {
-        this.worldRoot.remove(grp);
-        this.disposeObject(grp);
         this.enemyMeshes.delete(id);
+        const killed = this.killedEnemyIds.has(id);
+        const mainMat = grp.children[0]?.userData.mainMat as THREE.MeshStandardMaterial | undefined;
+        if (killed && mainMat) {
+          // Flash white-hot for the pop
+          mainMat.emissive.set('#ffffff');
+          mainMat.emissiveIntensity = 2.2;
+        }
+        for (const name of ['hpBg', 'hpFill', 'airTether', 'airShadow']) {
+          const o = grp.getObjectByName(name);
+          if (o) o.visible = false;
+        }
+        const life = killed ? 0.09 : 0.22;
+        this.dyingEnemies.push({ grp, life, maxLife: life, mode: killed ? 'pop' : 'sink' });
       }
     }
+    this.killedEnemyIds.clear();
+  }
+
+  /** Adds camera shake; trauma is capped at 1. */
+  public addShake(amount: number): void {
+    this.shakeTrauma = Math.min(1, this.shakeTrauma + amount);
+  }
+
+  /** Tints the whole screen with a radial flash that fades over ~0.4s. */
+  public flashScreen(color: string, strength: number): void {
+    this.screenFlash.style.background = `radial-gradient(ellipse at center, ${color} 0%, ${color}88 45%, transparent 100%)`;
+    this.screenFlashLevel = Math.min(1, Math.max(this.screenFlashLevel, strength));
+  }
+
+  /** Temporarily boosts bloom so a power's light floods the scene. */
+  public kickBloom(amount: number): void {
+    this.bloomKick = Math.min(1.5, this.bloomKick + amount);
+  }
+
+  /** Adds a transient effect; it's parented to the world unless it already has a parent. */
+  public addVfx(fx: ActiveVfx): void {
+    if (!fx.obj.parent) this.worldRoot.add(fx.obj);
+    if (fx.delay !== undefined && fx.delay > 0) fx.obj.visible = false;
+    this.activeVfx.push(fx);
+  }
+
+  public get vfxCount(): number {
+    return this.activeVfx.length;
+  }
+
+  /** Geometry owned elsewhere and reused across effects: never disposed with a single effect. */
+  public registerSharedGeometry(geo: THREE.BufferGeometry): void {
+    this.sharedGeos.add(geo);
+  }
+
+  /**
+   * Explosion for a killed enemy: white-hot flash, shockwave, tumbling debris that bounces
+   * and settles, and a glowing splat for ground units. Frozen/burning/poisoned enemies burst
+   * into ice/embers/toxic shards. Bosses chain secondary blasts and shake the camera.
+   */
+  public spawnEnemyDeath(e: EnemyInstance): void {
+    this.killedEnemyIds.add(e.id);
+    const def = e.def;
+    const s = def.scale;
+    const boss = def.isBoss;
+    const air = def.domain === 'air';
+    const crowded = this.activeVfx.length > VFX_BUDGET;
+    const y = e.y + s * 0.35;
+
+    const palette =
+      e.freezeTimer > 0
+        ? ['#c8f8ff', '#4cf6ff', '#ffffff']
+        : e.burnTimer > 0
+          ? ['#ffd166', '#ff8b38', '#ff2a85']
+          : e.poisonTimer > 0
+            ? ['#34ffd2', '#9dff5c', def.color]
+            : [def.color, def.emissive, '#ffffff'];
+    const hot = (c: string, k: number) => new THREE.Color(c).multiplyScalar(k);
+    const additive = (color: THREE.Color, opacity = 1) =>
+      new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+
+    const blast = (x: number, by: number, z: number, size: number, delay: number) => {
+      const flash = new THREE.Mesh(this.sharedFlashGeo, additive(hot(palette[1], 2.6)));
+      flash.position.set(x, by, z);
+      this.worldRoot.add(flash);
+      const fl = boss ? 0.34 : 0.17;
+      this.activeVfx.push({ obj: flash, life: fl, maxLife: fl, delay, scaleFrom: size * 1.5, scaleTo: size * (boss ? 4 : 6), fadePow: 2 });
+
+      const core = new THREE.Mesh(this.sharedFlashGeo, additive(hot('#ffffff', 3)));
+      core.position.set(x, by, z);
+      this.worldRoot.add(core);
+      this.activeVfx.push({ obj: core, life: 0.12, maxLife: 0.12, delay, scaleFrom: size * 2.5, scaleTo: size * 3.5, fadePow: 2 });
+
+      const shock = new THREE.Mesh(this.sharedShockGeo, additive(hot(palette[1], 2), 0.9));
+      shock.material.side = THREE.DoubleSide;
+      shock.rotation.x = -Math.PI / 2;
+      shock.position.set(x, air ? by : 0.27, z);
+      this.worldRoot.add(shock);
+      const sl = boss ? 0.6 : 0.36;
+      this.activeVfx.push({ obj: shock, life: sl, maxLife: sl, delay, scaleFrom: size * 0.6, scaleTo: size * (boss ? 2.6 : 3.2), fadePow: 1.5 });
+    };
+
+    blast(e.x, y, e.z, s, 0);
+    if (boss) {
+      for (let i = 1; i <= 4; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const r = s * (0.3 + Math.random() * 0.5);
+        blast(e.x + Math.cos(a) * r, y + Math.random() * s * 0.6, e.z + Math.sin(a) * r, s * 0.6, i * 0.13);
+      }
+      blast(e.x, y, e.z, s * 1.1, 0.62);
+    }
+
+    // Debris: half solid hull chunks, half glowing shards
+    const count = crowded ? 3 : boss ? 34 : Math.round(8 + s * 12);
+    const hullMat = (c: string) => new THREE.MeshStandardMaterial({ color: c, emissive: c, emissiveIntensity: 0.35, metalness: 0.4, roughness: 0.4, transparent: true });
+    for (let i = 0; i < count; i++) {
+      const glowing = i % 2 === 1;
+      const col = palette[i % palette.length];
+      const chunk = new THREE.Mesh(this.sharedSparkGeo, glowing ? additive(hot(col, 2.2)) : hullMat(col));
+      const size = (glowing ? 0.075 : 0.11) * (0.6 + Math.random() * 0.8) * (0.6 + s);
+      chunk.scale.set(size, size * (0.6 + Math.random()), size);
+      chunk.position.set(e.x + (Math.random() - 0.5) * s * 0.4, y, e.z + (Math.random() - 0.5) * s * 0.4);
+      chunk.rotation.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+      this.worldRoot.add(chunk);
+      const a = Math.random() * Math.PI * 2;
+      const speed = (1.4 + Math.random() * 2.6) * (0.7 + s * 0.6);
+      const life = (boss ? 1.3 : 0.75) + Math.random() * 0.45;
+      this.activeVfx.push({
+        obj: chunk,
+        life,
+        maxLife: life,
+        delay: boss ? Math.random() * 0.6 : 0,
+        vx: Math.cos(a) * speed,
+        vy: 2 + Math.random() * 3.2,
+        vz: Math.sin(a) * speed,
+        gravity: 11,
+        floorY: 0.29,
+        spin: (Math.random() - 0.5) * 22,
+        fadePow: 0,
+      });
+    }
+
+    // Glowing splat where a ground unit burst
+    if (!air && !crowded) {
+      const splat = new THREE.Mesh(this.sharedSplatGeo, additive(hot(palette[1], 1.2), 0.55));
+      splat.rotation.x = -Math.PI / 2;
+      splat.position.set(e.x, 0.265, e.z);
+      this.worldRoot.add(splat);
+      const life = boss ? 2.4 : 1.4;
+      this.activeVfx.push({ obj: splat, life, maxLife: life, scaleFrom: s * 0.4, scaleTo: s * (boss ? 2.2 : 1.3), fadePow: 1, baseOpacity: 0.55 });
+    }
+
+    if (boss) this.addShake(0.85);
+    else if (s >= 0.7) this.addShake(0.12);
   }
 
   /**
@@ -754,6 +966,14 @@ export class SceneManager {
     } else {
       this.bloomPass.strength = 0.42;
     }
+    if (this.bloomKick > 0) {
+      this.bloomKick = Math.max(0, this.bloomKick - dt * 1.6);
+      this.bloomPass.strength += this.bloomKick;
+    }
+    if (this.screenFlashLevel > 0) {
+      this.screenFlashLevel = Math.max(0, this.screenFlashLevel - dt * 2.4);
+      this.screenFlash.style.opacity = this.screenFlashLevel.toFixed(3);
+    }
 
     const crystal = this.coreBeacon.getObjectByName('coreCrystal');
     const ring = this.coreBeacon.getObjectByName('coreRing');
@@ -787,9 +1007,45 @@ export class SceneManager {
     }
     posAttr.needsUpdate = true;
 
-    // Fade transient VFX
+    // Killed enemies pop (swell + flash), core arrivals sink away
+    const stillDying: DyingEnemyMesh[] = [];
+    for (const d of this.dyingEnemies) {
+      d.life -= dt;
+      if (d.life <= 0) {
+        this.worldRoot.remove(d.grp);
+        this.disposeObject(d.grp);
+        continue;
+      }
+      const p = 1 - d.life / d.maxLife;
+      if (d.mode === 'pop') {
+        d.grp.scale.setScalar(1 + 0.45 * p);
+      } else {
+        d.grp.scale.setScalar(Math.max(0.01, 1 - p));
+        d.grp.position.y += dt * 1.5;
+      }
+      stillDying.push(d);
+    }
+    this.dyingEnemies = stillDying;
+
+    // Camera shake
+    if (this.shakeTrauma > 0) {
+      this.shakeTrauma = Math.max(0, this.shakeTrauma - dt * 1.8);
+      this.updateCameraTransform();
+      const amp = this.shakeTrauma * this.shakeTrauma * 0.45;
+      this.camera.position.x += (Math.random() - 0.5) * amp;
+      this.camera.position.y += (Math.random() - 0.5) * amp;
+      this.camera.position.z += (Math.random() - 0.5) * amp;
+    }
+
+    // Transient VFX
     const alive: ActiveVfx[] = [];
     for (const fx of this.activeVfx) {
+      if (fx.delay !== undefined && fx.delay > 0) {
+        fx.delay -= dt;
+        fx.obj.visible = fx.delay <= 0;
+        alive.push(fx);
+        continue;
+      }
       fx.life -= dt;
       if (fx.life <= 0) {
         this.worldRoot.remove(fx.obj);
@@ -797,14 +1053,32 @@ export class SceneManager {
       } else {
         const ratio = fx.life / fx.maxLife;
         if (fx.vx !== undefined && fx.vy !== undefined && fx.vz !== undefined) {
+          if (fx.gravity) fx.vy -= fx.gravity * dt;
           fx.obj.position.x += fx.vx * dt;
           fx.obj.position.y += fx.vy * dt;
           fx.obj.position.z += fx.vz * dt;
-          fx.obj.rotation.y += dt * 8;
+          if (fx.floorY !== undefined && fx.obj.position.y < fx.floorY) {
+            fx.obj.position.y = fx.floorY;
+            fx.vy = Math.abs(fx.vy) > 1.2 ? -fx.vy * 0.38 : 0;
+            fx.vx *= 0.55;
+            fx.vz *= 0.55;
+            if (fx.spin) fx.spin *= 0.5;
+          }
+          const spin = fx.spin ?? 8;
+          fx.obj.rotation.y += dt * spin;
+          if (fx.spin !== undefined) fx.obj.rotation.x += dt * spin * 0.7;
+        }
+        if (fx.scaleFrom !== undefined && fx.scaleTo !== undefined) {
+          const p = 1 - ratio;
+          const eased = 1 - (1 - p) * (1 - p) * (1 - p);
+          fx.obj.scale.setScalar(fx.scaleFrom + (fx.scaleTo - fx.scaleFrom) * eased);
         }
         if (fx.obj instanceof THREE.Mesh) {
-          (fx.obj.material as THREE.Material).opacity = ratio;
+          const pow = fx.fadePow ?? 1;
+          const fade = pow === 0 ? Math.min(1, ratio / 0.35) : Math.pow(ratio, pow);
+          (fx.obj.material as THREE.Material).opacity = (fx.baseOpacity ?? 1) * fade;
         }
+        fx.update?.(fx, 1 - ratio, dt);
         alive.push(fx);
       }
     }
@@ -904,6 +1178,7 @@ export class SceneManager {
   }
 
   public dispose(): void {
+    this.screenFlash.remove();
     this.disposeObject(this.scene);
     for (const geo of this.sharedGeos) {
       geo.dispose();

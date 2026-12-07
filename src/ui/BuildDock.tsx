@@ -19,6 +19,8 @@ export const BuildDock: React.FC<Props> = ({ engine }) => {
       unlockedTowers: st.meta.unlockedTowers,
       activeSlotsUnlocked: st.meta.activeSlotsUnlocked,
       equippedActive: st.meta.equippedActive,
+      passiveSlotsUnlocked: st.meta.passiveSlotsUnlocked,
+      equippedPassive: st.meta.equippedPassive,
       cd0: Math.ceil(st.activeCooldowns[0] ?? 0),
       cd1: Math.ceil(st.activeCooldowns[1] ?? 0),
       cd2: Math.ceil(st.activeCooldowns[2] ?? 0),
@@ -115,6 +117,37 @@ export const BuildDock: React.FC<Props> = ({ engine }) => {
                 <span style={{ color: '#c4b5fd', fontSize: 10 }}>[{ACTIVE_KEYS[i]}]</span>
                 <strong style={{ fontSize: 11 }}>{mod ? mod.name.split(' ')[0] : '+ACTIVE'}</strong>
                 {cd > 0 && <span style={{ color: '#ffd166', fontSize: 10 }}>{cd.toFixed(0)}s</span>}
+              </button>
+            );
+          })}
+
+          <div style={{ width: 1, alignSelf: 'stretch', background: 'rgba(255,255,255,0.14)', margin: '0 2px' }} />
+
+          {/* Passive Meta Slots: always-on, so shown as status chips rather than buttons to press */}
+          {Array.from({ length: s.passiveSlotsUnlocked }).map((_, i) => {
+            const modId = s.equippedPassive[i];
+            const mod = modId ? META_MODULES[modId] : null;
+            return (
+              <button
+                key={`p${i}`}
+                onClick={() => s.setMetaModalOpen(true)}
+                title={mod ? `${mod.name} (passive): ${mod.description}` : 'Empty Passive Slot (open Meta)'}
+                style={{
+                  minWidth: 74,
+                  padding: '6px 8px',
+                  borderRadius: 7,
+                  background: mod ? 'rgba(52, 255, 210, 0.08)' : 'rgba(255,255,255,0.03)',
+                  border: `1px dashed ${mod ? mod.color : 'rgba(255,255,255,0.2)'}`,
+                  color: mod ? '#fff' : '#a695c4',
+                  fontSize: 11,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: 2,
+                }}
+              >
+                <span style={{ color: mod ? mod.color : '#7b6c99', fontSize: 10 }}>PASSIVE</span>
+                <strong style={{ fontSize: 11 }}>{mod ? mod.name.split(' ')[0] : '+PASSIVE'}</strong>
               </button>
             );
           })}

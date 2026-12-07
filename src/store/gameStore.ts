@@ -54,6 +54,13 @@ export interface SelectedTileSnapshot {
   hint: string;
 }
 
+export interface SectorRewards {
+  clearBonus: number;
+  /** Unspent credits plus tower resale value at the moment the sector was cleared. */
+  salvageCredits: number;
+  salvageShards: number;
+}
+
 export interface HudSnapshot {
   sectorIndex: number;
   sectorName: string;
@@ -80,6 +87,7 @@ export interface HudSnapshot {
   coachTip: string | null;
   bossActiveName: string | null;
   sectorOutcome: 'playing' | 'victory' | 'defeat';
+  sectorRewards: SectorRewards | null;
   muted: boolean;
   meta: MetaSaveState;
 }
@@ -130,6 +138,7 @@ export const useGameStore = create<GameUiStore>((set) => ({
   coachTip: null,
   bossActiveName: null,
   sectorOutcome: 'playing',
+  sectorRewards: null,
   muted: false,
   meta: {
     shards: 40,

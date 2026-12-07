@@ -8,24 +8,32 @@ import {
 } from '../data/towers';
 import { AudioEngine } from '../procedural/AudioEngine';
 import { applyDamageToEnemy, findDensestEnemyCluster } from '../sim/CombatSystem';
-import { EnemySystem } from '../sim/EnemySystem';
+import { EnemySystem, type EnemyInstance } from '../sim/EnemySystem';
 import { FluidFlowField } from '../sim/FluidFlowField';
 import { GridMap } from '../sim/GridMap';
 import { MetaSystem } from '../sim/MetaSystem';
-import { ResonanceSystem, type ResonancePowerId } from '../sim/ResonanceSystem';
+import { ResonanceSystem, type PowerResult, type ResonancePowerId } from '../sim/ResonanceSystem';
 import { TowerSystem } from '../sim/TowerSystem';
 import { WaveDirector } from '../sim/WaveDirector';
 import {
   useGameStore,
+  type SectorRewards,
   type SelectedEnemySnapshot,
   type SelectedTileSnapshot,
   type SelectedTowerSnapshot,
 } from '../store/gameStore';
 import { InputController } from './InputController';
+import { PowerEffects, type FxPoint } from './PowerEffects';
 import { SceneManager } from './SceneManager';
+
+/** Exchange rate when a cleared sector's credits (bank + tower resale) are salvaged into Shards. */
+const SALVAGE_CREDITS_PER_SHARD = 40;
 
 export class GameEngine {
   public readonly sceneMgr: SceneManager;
+  private readonly powerFx: PowerEffects;
+  /** Throttles the sparks/smoke towers shed while overclocked or overheated. */
+  private powerTickAccum = 0;
   public readonly audio = new AudioEngine();
   public readonly meta = new MetaSystem();
 
@@ -42,6 +50,11 @@ export class GameEngine {
   private hp = 25;
   private maxHp = 25;
   private paused = false;
+  /** True when a modal paused the game, so closing it resumes play. */
+  private modalAutoPaused = false;
+  private unsubscribeStore: (() => void) | null = null;
+  /** End-of-sector reward breakdown, shown on the victory screen. */
+  private sectorRewards: SectorRewards | null = null;
   private gameSpeed: 1 | 2 = 1;
   private selectedBuildTower: TowerId | null = null;
   private selectedTowerId: string | null = null;
@@ -64,6 +77,7 @@ export class GameEngine {
 
   constructor(container: HTMLElement) {
     this.sceneMgr = new SceneManager(container);
+    this.powerFx = new PowerEffects(this.sceneMgr);
     this.input = new InputController(this.sceneMgr, {
       onTogglePause: () => this.togglePause(),
       onToggleSpeed: () => this.toggleSpeed(),
@@ -87,6 +101,11 @@ export class GameEngine {
     }
 
     this.loadSector(0);
+    this.unsubscribeStore = useGameStore.subscribe((st, prev) => {
+      const open = st.metaModalOpen || st.sectorModalOpen || st.guideModalOpen;
+      const wasOpen = prev.metaModalOpen || prev.sectorModalOpen || prev.guideModalOpen;
+      if (open !== wasOpen) this.handleModalChange(open);
+    });
     window.addEventListener('resize', this.handleResize);
     this.lastTimestamp = performance.now();
     this.rafId = requestAnimationFrame(this.loop);
@@ -115,7 +134,9 @@ export class GameEngine {
     this.hp = this.sector.startingHp;
     this.maxHp = this.sector.startingHp;
     this.paused = false;
+    this.modalAutoPaused = false;
     this.outcome = 'playing';
+    this.sectorRewards = null;
     this.selectedBuildTower = null;
     this.selectedTowerId = null;
     this.selectedEnemyId = null;
@@ -132,7 +153,22 @@ export class GameEngine {
 
   public togglePause(): void {
     this.paused = !this.paused;
+    this.modalAutoPaused = false;
     this.audio.playUiClick();
+    this.syncHudImmediate();
+  }
+
+  /** Modals freeze the battle while open, then restore whatever pause state the player had. */
+  private handleModalChange(open: boolean): void {
+    if (open) {
+      if (!this.paused) {
+        this.paused = true;
+        this.modalAutoPaused = true;
+      }
+    } else if (this.modalAutoPaused) {
+      this.paused = false;
+      this.modalAutoPaused = false;
+    }
     this.syncHudImmediate();
   }
 
@@ -175,6 +211,9 @@ export class GameEngine {
     const res = this.waves.startNextWave(this.sector);
     if (res.started && res.wave) {
       this.credits += res.earlyBonus;
+      // Launching a wave is a commitment to play: never leave it frozen behind a pause.
+      this.paused = false;
+      this.modalAutoPaused = false;
 
       // Progressive tower milestone unlocking by wave number
       const newlyUnlocked: string[] = [];
@@ -340,10 +379,61 @@ export class GameEngine {
     const chosen: ResonancePowerId =
       powerId ?? (zone === 'dark' ? 'blackout_surge' : 'solar_flare');
     const mods = this.meta.computeModifiers().combat;
+    const damaged = chosen === 'hardlight_restoration' ? this.damagedTerrainPoints() : [];
     const res = this.resonance.activatePower(chosen, this.grid, this.enemies, this.towers, mods);
     this.setAlert(res.message, 3.0);
-    if (res.ok) this.audio.playAttack('electricity');
+    if (res.ok) this.playResonancePowerFx(chosen, res, damaged);
     this.syncHudImmediate();
+  }
+
+  private playResonancePowerFx(power: ResonancePowerId, res: PowerResult, damaged: FxPoint[]): void {
+    const t = res.target;
+    switch (power) {
+      case 'solar_flare':
+        if (t) {
+          this.powerFx.orbitalStrike(t.x, t.z, t.radius, { outer: '#ffd166', core: '#ffffff', scorch: '#ff8b38' }, 1.1);
+        }
+        this.audio.playPower('orbital');
+        break;
+      case 'blackout_surge':
+        if (t) {
+          this.powerFx.blackoutSurge(t.x, t.z, t.radius, this.enemyPointsWithin(t.x, t.z, t.radius), res.vaporized ?? []);
+        }
+        this.audio.playPower('surge');
+        break;
+      case 'corrupted_overclock':
+        this.powerFx.towerSurge(this.towerPoints(), '#a855f7', '#ff2a85');
+        this.audio.playPower('overclock');
+        break;
+      case 'hardlight_restoration':
+        this.powerFx.restorationWave(this.grid.corePos, damaged, '#4cf6ff', '#34ffd2', this.towerPoints());
+        this.audio.playPower('restore');
+        break;
+    }
+  }
+
+  private enemyPoint(e: EnemyInstance): FxPoint {
+    return { x: e.x, y: e.y + e.def.scale * 0.4, z: e.z };
+  }
+
+  private enemyPointsWithin(x: number, z: number, radius: number): FxPoint[] {
+    return this.enemies.enemies
+      .filter((e) => Math.hypot(e.x - x, e.z - z) <= radius)
+      .map((e) => this.enemyPoint(e));
+  }
+
+  /** Tower bases (barriers excluded: powers don't buff them). */
+  private towerPoints(): FxPoint[] {
+    return this.towers.towers
+      .filter((t) => t.def.id !== 'hardlight')
+      .map((t) => ({ x: t.x, y: this.grid.get(t.x, t.z)?.elevation ?? 0.25, z: t.z }));
+  }
+
+  /** Walls/ridges that a repair would touch (eroded or breached), at their current top. */
+  private damagedTerrainPoints(): FxPoint[] {
+    return this.grid.tiles
+      .filter((t) => (t.baseKind === 'wall' || t.baseKind === 'ridge') && (t.kind === 'breached' || t.integrity < 1))
+      .map((t) => ({ x: t.x, y: Math.max(0.3, t.elevation), z: t.z }));
   }
 
   private triggerDefaultResonancePower(): void {
@@ -364,15 +454,27 @@ export class GameEngine {
     const mods = this.meta.computeModifiers().combat;
 
     if (mod.effectKey === 'active_emp' || mod.effectKey === 'evolved_eclipse') {
-      const stunDur = mod.effectKey === 'evolved_eclipse' ? 3.5 : 2.8;
+      const eclipse = mod.effectKey === 'evolved_eclipse';
+      const stunDur = eclipse ? 3.5 : 2.8;
+      const targets = this.enemies.enemies.map((e) => this.enemyPoint(e));
       for (const e of this.enemies.enemies) {
         e.stunTimer = Math.max(e.stunTimer, stunDur);
         e.revealedTimer = Math.max(e.revealedTimer, 4.5);
-        if (mod.effectKey === 'evolved_eclipse') {
+        if (eclipse) {
           applyDamageToEnemy(e, { amount: 720, type: 'fire', isAoE: true }, mods, this.grid, this.enemies.enemies);
         }
       }
-      this.audio.playAttack('electricity');
+      if (eclipse) {
+        const half = this.grid.size / 2 - 0.5;
+        this.powerFx.eclipse({ x: half, z: half }, targets, stunDur);
+        this.audio.playPower('eclipse');
+      } else {
+        this.powerFx.stunWave(this.grid.corePos, targets, '#4cf6ff', stunDur);
+        this.sceneMgr.addShake(0.35);
+        this.sceneMgr.flashScreen('#4cf6ff', 0.3);
+        this.sceneMgr.kickBloom(0.55);
+        this.audio.playPower('emp');
+      }
     } else if (mod.effectKey === 'active_lance') {
       const { x: cx, z: cz } = findDensestEnemyCluster(
         this.enemies.enemies,
@@ -385,40 +487,46 @@ export class GameEngine {
           applyDamageToEnemy(e, { amount: 210, type: 'electricity', isAoE: true }, mods, this.grid, this.enemies.enemies);
         }
       }
-      this.sceneMgr.spawnAttackVisuals([
-        {
-          kind: 'aoe_ring',
-          color: '#ffd166',
-          damageType: 'fire',
-          points: [{ x: cx, y: 0.3, z: cz }],
-          radius: 3.6,
-        },
-      ]);
-      this.audio.playAttack('fire');
+      this.powerFx.orbitalStrike(cx, cz, 3.6, { outer: '#ffd166', core: '#4cf6ff', scorch: '#ff8b38' }, 0.85);
+      this.powerFx.lanceArcs(cx, cz, 3.6, '#4cf6ff');
+      this.audio.playPower('orbital');
     } else if (mod.effectKey === 'active_repair' || mod.effectKey === 'evolved_geo') {
-      const amt = mod.effectKey === 'evolved_geo' ? 0.8 : 0.55;
+      const geo = mod.effectKey === 'evolved_geo';
+      const amt = geo ? 0.8 : 0.55;
+      const damaged = this.damagedTerrainPoints();
       this.grid.repairTerrain(12, 12, 24, amt);
-      if (mod.effectKey === 'evolved_geo') {
+      if (geo) {
+        const coated: FxPoint[] = [];
         for (const t of this.grid.tiles) {
           if (t.kind === 'wall' || t.kind === 'ridge') {
             this.grid.reinforceTile(t.x, t.z, 1.0);
+            coated.push({ x: t.x, y: t.elevation, z: t.z });
           }
         }
+        const slowed: FxPoint[] = [];
         for (const e of this.enemies.enemies) {
           if (e.def.domain === 'ground') {
             e.slowAmount = Math.max(e.slowAmount, 0.65);
             e.slowTimer = Math.max(e.slowTimer, 4.0);
+            slowed.push(this.enemyPoint(e));
           }
         }
+        // Every wall gets a resin coat, so the whole fortress lights up amber
+        this.powerFx.restorationWave(this.grid.corePos, coated, '#34ffd2', '#ffb347');
+        this.powerFx.resinSnare(slowed);
+      } else {
+        this.powerFx.restorationWave(this.grid.corePos, damaged, '#34ffd2', '#9dff5c');
       }
-      this.audio.playBuild();
+      this.audio.playPower('restore');
     } else if (mod.effectKey === 'active_overclock' || mod.effectKey === 'evolved_reactor') {
       this.activeOverclockTimer = mod.effectKey === 'evolved_reactor' ? 8.0 : 7.0;
       this.towers.cleanseAllEmp();
+      this.powerFx.towerSurge(this.towerPoints(), '#ffd166', '#4cf6ff');
       if (mod.effectKey === 'evolved_reactor') {
         this.credits += 75;
+        this.powerFx.creditFountain(this.grid.corePos.x, this.grid.corePos.z);
       }
-      this.audio.playBuild();
+      this.audio.playPower('overclock');
     }
 
     this.activeCooldowns[slotIndex] = mod.cooldown ?? 22;
@@ -478,6 +586,19 @@ export class GameEngine {
       this.activeOverclockTimer = Math.max(0, this.activeOverclockTimer - dt);
     }
 
+    // Lingering buff/debuff tells: overclocked towers spark, overheated ones smoke
+    this.powerTickAccum += dt;
+    if (this.powerTickAccum >= 0.2) {
+      this.powerTickAccum = 0;
+      if (this.resonance.overclockTimer > 0) {
+        this.powerFx.overclockTick(this.towerPoints(), '#a855f7');
+      } else if (this.activeOverclockTimer > 0) {
+        this.powerFx.overclockTick(this.towerPoints(), '#ffd166');
+      } else if (this.resonance.overheatPenaltyTimer > 0) {
+        this.powerFx.overheatTick(this.towerPoints());
+      }
+    }
+
     // 1. Wave spawns
     this.waves.update(dt, this.sector, this.grid, this.enemies, (clearedWave) => {
       const shards = Math.round(clearedWave.shardReward * shardRewardMult);
@@ -487,9 +608,14 @@ export class GameEngine {
       if (this.waves.sectorComplete && this.hp > 0) {
         this.outcome = 'victory';
         const clearBonus = Math.round(this.sector.clearShardBonus * shardRewardMult);
-        this.meta.addShards(clearBonus);
+        // Credits don't carry between sectors: salvage the bank plus tower resale value into Shards.
+        const towerResale = this.towers.towers.reduce((sum, t) => sum + Math.round(t.totalSpent * 0.75), 0);
+        const salvageCredits = this.credits + towerResale;
+        const salvageShards = Math.round((salvageCredits / SALVAGE_CREDITS_PER_SHARD) * shardRewardMult);
+        this.meta.addShards(clearBonus + salvageShards);
         this.meta.markSectorCleared(this.sector.id);
-        this.setAlert(`SECTOR CLEARED! +${clearBonus} Shards`, 6.0);
+        this.sectorRewards = { clearBonus, salvageCredits, salvageShards };
+        this.setAlert(`SECTOR CLEARED! +${clearBonus + salvageShards} Shards`, 6.0);
       }
     });
 
@@ -552,6 +678,7 @@ export class GameEngine {
       combat,
       (cx, cz, r, dur) => this.towers.disableInRadius(cx, cz, r, dur),
       (coreDmg) => {
+        this.sceneMgr.addShake(0.22);
         this.hp = Math.max(0, this.hp - coreDmg);
         if (this.hp <= 0) {
           this.outcome = 'defeat';
@@ -561,6 +688,8 @@ export class GameEngine {
       (killed) => {
         this.credits += killed.def.rewardCredits;
         this.resonance.onEnemyKilled();
+        this.sceneMgr.spawnEnemyDeath(killed);
+        this.audio.playEnemyDeath(killed.def.isBoss, killed.def.scale);
       }
     );
 
@@ -713,6 +842,7 @@ export class GameEngine {
       coachTip: this.coachTip,
       bossActiveName: boss ? `${boss.def.name} (${Math.round(boss.hp)}/${boss.maxHp})` : null,
       sectorOutcome: this.outcome,
+      sectorRewards: this.sectorRewards,
       muted: this.audio.isMuted(),
       ...(metaChanged ? { meta: structuredClone(this.meta.state) } : {}),
     });
@@ -720,9 +850,11 @@ export class GameEngine {
 
   public dispose(): void {
     if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+    this.unsubscribeStore?.();
     window.removeEventListener('resize', this.handleResize);
     this.input.dispose();
     this.audio.dispose();
+    this.powerFx.dispose();
     this.sceneMgr.dispose();
   }
 }

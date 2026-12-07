@@ -11,6 +11,7 @@ export const PauseOverlay: React.FC<Props> = ({ engine }) => {
   const paused = useGameStore((s) => s.paused);
   const outcome = useGameStore((s) => s.sectorOutcome);
   const sectorIndex = useGameStore((s) => s.sectorIndex);
+  const rewards = useGameStore((s) => s.sectorRewards);
 
   if (outcome !== 'playing') {
     return (
@@ -49,6 +50,31 @@ export const PauseOverlay: React.FC<Props> = ({ engine }) => {
               ? 'Neon Shards awarded! Upgrade or pivot in Meta Workshop before the next sector.'
               : 'Earn Shards from cleared waves, refine your Meta loadout, and redeploy.'}
           </p>
+          {outcome === 'victory' && rewards && (
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: '1fr auto',
+                gap: '4px 18px',
+                fontSize: 13,
+                textAlign: 'left',
+                padding: '8px 12px',
+                borderRadius: 6,
+                background: 'rgba(255, 78, 205, 0.08)',
+                border: '1px solid rgba(255, 78, 205, 0.3)',
+              }}
+            >
+              <span style={{ color: '#a695c4' }}>Sector clear bonus</span>
+              <strong style={{ color: '#ff4ecd' }}>+{rewards.clearBonus} SH</strong>
+              <span style={{ color: '#a695c4' }}>
+                Credit salvage <span style={{ color: '#ffd166' }}>({rewards.salvageCredits} CR)</span>
+              </span>
+              <strong style={{ color: '#ff4ecd' }}>+{rewards.salvageShards} SH</strong>
+              <span style={{ color: '#7b6c99', fontSize: 11, gridColumn: '1 / -1' }}>
+                Salvage = unspent credits + tower resale value
+              </span>
+            </div>
+          )}
           <div style={{ display: 'flex', gap: 10, justifyContent: 'center' }}>
             <button
               onClick={() => engine?.loadSector(sectorIndex)}

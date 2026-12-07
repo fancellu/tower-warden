@@ -15,6 +15,15 @@ export type ResonancePowerId =
   | 'solar_flare'
   | 'hardlight_restoration';
 
+export interface PowerResult {
+  ok: boolean;
+  message: string;
+  /** Where a targeted power struck, for VFX. */
+  target?: { x: number; z: number; radius: number };
+  /** Tiles whose pooled fluid Blackout Surge vaporized. */
+  vaporized?: Array<{ x: number; z: number }>;
+}
+
 export class ResonanceSystem {
   public value = 55; // 0..100
   public overclockTimer = 0;
@@ -63,7 +72,7 @@ export class ResonanceSystem {
     enemySys: EnemySystem,
     towerSys: TowerSystem,
     mods: MetaCombatModifiers
-  ): { ok: boolean; message: string } {
+  ): PowerResult {
     if (this.powerCooldown > 0) {
       return { ok: false, message: `Resonance recharging (${this.powerCooldown.toFixed(1)}s)` };
     }
@@ -85,8 +94,10 @@ export class ResonanceSystem {
             bestZ = t.z;
           }
         }
+        const vaporized: Array<{ x: number; z: number }> = [];
         for (const t of grid.tiles) {
           if (Math.hypot(t.x - bestX, t.z - bestZ) <= 4.5) {
+            if (t.fluidDepth > 0.05) vaporized.push({ x: t.x, z: t.z });
             t.fluidDepth = 0;
           }
         }
@@ -97,7 +108,12 @@ export class ResonanceSystem {
           }
         }
         this.powerCooldown = 14;
-        return { ok: true, message: 'BLACKOUT SURGE // Fluid vaporized!' };
+        return {
+          ok: true,
+          message: 'BLACKOUT SURGE // Fluid vaporized!',
+          target: { x: bestX, z: bestZ, radius: 4.5 },
+          vaporized,
+        };
       } else {
         this.overclockTimer = 7.0;
         this.overheatPenaltyTimer = 10.0;
@@ -131,7 +147,11 @@ export class ResonanceSystem {
       }
       this.value = Math.max(45, this.value - 22);
       this.powerCooldown = 14;
-      return { ok: true, message: 'SOLAR FLARE // Orbital beam discharged!' };
+      return {
+        ok: true,
+        message: 'SOLAR FLARE // Orbital beam discharged!',
+        target: { x: targetX, z: targetZ, radius: 4.5 },
+      };
     }
 
     // hardlight_restoration
