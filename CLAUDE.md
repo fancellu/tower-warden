@@ -16,6 +16,8 @@ npx vitest run -t "Warp Gate"                            # single test by name
 npm run balance                                          # bots play every sector headless (vite-node), report win%/HP left
 npm run balance -- --sweep                               # + each sector's breaking point (enemy-HP multiplier bots survive)
 npm run balance -- --fusion --sector 1                   # each fusion recipe vs its two unfused T3 towers
+npm run balance -- --erosion --sectors 2 --verbose      # shortcut scan + outcomes with erosion x0/x1/x3 (breaches, shortcut breach wave, route length)
+npm run balance -- --erosion --nobrace --hardness 0.2   # same, with bots that never defend shortcut ridges / a trial shortcut toughness
 npm run balance -- --seeds 12 --sectors 0,3 --profiles expert,casual --verbose
 ```
 
@@ -64,7 +66,9 @@ React 19 + Zustand UI layered over a Three.js canvas (pinned exactly to `0.187.0
 
 ### Core mechanic
 
-Ground enemies deposit `fluidDepth` on their tile; `FluidFlowField.stepFluidAndErosion` diffuses it, damages adjacent Hardlight barriers, and erodes adjacent walls/ridges (`GridMap.applyErosion`, also called directly by `EnemySystem`). At `integrity` 0 a tile becomes `breached` (passable) and `grid.dirtyFlow` triggers a flow-field recompute; ridges with `fluidDepth > 1.2` are also traversable as spill-over. Tower effects (freeze → `frozenTimer`, resin → `resinCoat`, fire evaporation, barriers) all act on the same `TileState`, so changes to tile fields usually need coordinated edits across `GridMap`, `FluidFlowField`, `EnemySystem`, `TowerSystem`, `CombatSystem`, and `SceneManager.syncTiles` (set `dirtyVisuals`).
+Ground enemies deposit `fluidDepth` on their tile; `FluidFlowField.stepFluidAndErosion` diffuses it, damages adjacent Hardlight barriers, and erodes adjacent walls/ridges (`GridMap.applyErosion`, also called directly by `EnemySystem`). At `integrity` 0 a tile becomes `breached` (passable) and `grid.dirtyFlow` triggers a flow-field recompute; ridges with `fluidDepth > 1.2` are also traversable as spill-over. Route cost includes pooled fluid, and routes are replanned every `ROUTE_REPLAN_INTERVAL` (1.5s), so a flooded lane steadily diverts traffic; where two routes tie, `sampleFlow(..., enemyId)` splits enemies between them.
+
+**Shortcut ridges are what make erosion matter.** Most breaches are dead-end notches. At load, `FluidFlowField.markShortcuts` sets `TileState.shortcutGain` on each wall/ridge whose breach shortens some spawn's route. Those tiles erode at `SHORTCUT_HARDNESS` (0.15×), are drawn amber, raise a "RIDGE FAILING" alert at 40% and a "SHORTCUT BREACHED" alert when they go, and bots with `braceShortcutsAt` build a tower on them (occupied tiles can't erode). When editing layouts, design shortcuts deliberately: a single `R` where a lane runs straight into it (pile-up corner), backed by a hidden `P` channel to a later point of the route that touches no other path tile. Check them with `npm run balance -- --erosion`; undefended (`--nobrace`) they should fail around waves 4–7. Avoid making two routes exactly equal unless you want the swarm split across both. Tower effects (freeze → `frozenTimer`, resin → `resinCoat`, fire evaporation, barriers) all act on the same `TileState`, so changes to tile fields usually need coordinated edits across `GridMap`, `FluidFlowField`, `EnemySystem`, `TowerSystem`, `CombatSystem`, and `SceneManager.syncTiles` (set `dirtyVisuals`).
 
 ### Persistence
 

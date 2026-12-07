@@ -25,9 +25,20 @@ export interface TileState {
   barrierActive: boolean;
   barrierHp: number;
   barrierMaxHp: number;
+  /**
+   * For walls/ridges: how many steps shorter some spawn's route becomes if this tile breaches
+   * (0 = breaching it opens nothing). Set by FluidFlowField.markShortcuts when a sector loads.
+   */
+  shortcutGain: number;
 }
 
 export const GRID_SIZE = 24;
+/** Erosion multiplier on walls/ridges that guard a shortcut (see TileState.shortcutGain). */
+export let SHORTCUT_HARDNESS = 0.15;
+/** For balance studies only. */
+export function setShortcutHardness(v: number): void {
+  SHORTCUT_HARDNESS = v;
+}
 
 export class GridMap {
   public readonly size = GRID_SIZE;
@@ -79,6 +90,7 @@ export class GridMap {
           barrierActive: false,
           barrierHp: 0,
           barrierMaxHp: 0,
+          shortcutGain: 0,
         };
       }
     }
@@ -131,7 +143,8 @@ export class GridMap {
     if (t.frozenTimer > 0) return false;
 
     const resist = Math.min(0.88, t.resinCoat * 0.65 + resinResistanceBonus);
-    const hardness = t.kind === 'wall' ? 0.55 : 1.0;
+    // Shortcut ridges sit where the swarm piles up, so they are reinforced: a mid-game threat, not a wave-2 one
+    const hardness = (t.kind === 'wall' ? 0.55 : 1.0) * (t.shortcutGain > 0 ? SHORTCUT_HARDNESS : 1);
     const delta = amount * hardness * (1 - resist);
     if (delta <= 0) return false;
 

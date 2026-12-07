@@ -8,12 +8,17 @@
  *   npm run balance -- --gold 0.7          # try a kill-bounty multiplier without editing data/economy.ts
  *   npm run balance -- --ramp 0.08         # try a build-cost ramp (each owned tower adds 8% to the next build)
  *   npm run balance -- --cap 12            # try a different tower limit
+ *   npm run balance -- --erosion            # does erosion matter? which breaches could shorten a route, then real
+ *                                           # breaches, route changes and outcomes with erosion x0 / x1 / x3
+ *   npm run balance -- --erosion --nobrace  # ... with bots that never defend shortcut ridges (--hardness 0.3 tries a shortcut-ridge toughness)
  *   npm run balance -- --sweep              # also find each sector's breaking point (enemy HP scale)
  */
 import { ECONOMY } from '../../data/economy';
 import { SECTORS } from '../../data/sectors';
 import { BOT_PROFILES } from './BalanceBot';
 import { fusionReport } from './fusionBench';
+import { FluidFlowField } from '../FluidFlowField';
+import { GridMap, setShortcutHardness } from '../GridMap';
 import { runOnce, type MetaPreset } from './runner';
 
 function pct(n: number): string {
@@ -36,6 +41,12 @@ function main(): void {
   if (arg('gold', argv)) ECONOMY.killRewardMult = Number(arg('gold', argv));
   if (arg('ramp', argv)) ECONOMY.buildCostRamp = Number(arg('ramp', argv));
   if (arg('cap', argv)) ECONOMY.maxTowers = Number(arg('cap', argv));
+  if (arg('hardness', argv)) setShortcutHardness(Number(arg('hardness', argv)));
+  if (argv.includes('--nobrace')) for (const p of Object.values(BOT_PROFILES)) p.braceShortcutsAt = undefined;
+  if (argv.includes('--erosion')) {
+    erosionReport(argv, sectors, profiles, seeds, meta, Number(arg('hp', argv) ?? 1));
+    return;
+  }
   if (argv.includes('--fusion')) {
     fusionReport(Number(arg('sector', argv) ?? 1));
     return;
@@ -84,6 +95,40 @@ function main(): void {
         parts.push(`${p.name} x${survived || '<1'}`);
       }
       console.log(`${SECTORS[s].name.padEnd(22)} ${parts.join('   ')}`);
+    }
+  }
+}
+
+function shortcutScan(sectorIndex: number): string {
+  const grid = new GridMap(SECTORS[sectorIndex]);
+  const f = new FluidFlowField(grid.size);
+  f.recompute(grid);
+  const routes = f.spawnRouteLengths(grid).map((r) => r.toFixed(0)).join('/');
+  FluidFlowField.markShortcuts(grid);
+  const found = grid.tiles.filter((t) => t.shortcutGain > 0).map((t) => `(${t.x},${t.z}) -${t.shortcutGain}`);
+  return `routes ${routes}, shortcuts: ${found.join('  ') || 'none'}`;
+}
+
+function erosionReport(argv: string[], sectors: number[], profiles: (typeof BOT_PROFILES)[string][], seeds: number, meta: MetaPreset, hp: number): void {
+  console.log('Shortcut scan: walls/ridges whose breach shortens some spawn route (per-spawn route lengths)');
+  for (const s of sectors) console.log(`  ${SECTORS[s].name.padEnd(20)} ${shortcutScan(s)}`);
+  console.log(`
+Erosion study: ${seeds} seeds, enemy HP x${hp}. Same seeds replayed with erosion x0, x1, x3.
+`);
+  console.log('sector               profile  eros  win%  avgHP%  breaches/run  eroded(tiles)  shortcut breached  route start->end (min)');
+  for (const s of sectors) {
+    for (const p of profiles) {
+      for (const k of [0, 1, 3]) {
+        const runs = Array.from({ length: seeds }, (_, i) => runOnce(s, p, i + 1, hp, meta, k));
+        const avg = (f: (r: (typeof runs)[number]) => number) => runs.reduce((a, r) => a + f(r), 0) / runs.length;
+        const wins = runs.filter((r) => r.outcome === 'victory').length;
+        console.log(
+          `${SECTORS[s].name.padEnd(20)} ${p.name.padEnd(7)}  x${k}  ${pct(wins / runs.length)}   ${pct(avg((r) => r.hpLeft / r.maxHp))}    ` +
+            `${avg((r) => r.breaches).toFixed(1).padStart(6)}        ${avg((r) => r.erosionDone).toFixed(2).padStart(6)}        ` +
+            `${String(runs.filter((r) => r.shortcutWave > 0).length).padStart(2)}/${runs.length} ${runs.filter((r) => r.shortcutWave > 0).map((r) => 'w' + r.shortcutWave).join(',').padEnd(14)} ${avg((r) => r.routeStart).toFixed(0)} -> ${avg((r) => r.routeEnd).toFixed(1)} (${Math.min(...runs.map((r) => r.routeMin)).toFixed(0)})`
+        );
+        if (argv.includes('--verbose') && k === 1) console.log('    breaches seed1: ' + runs[0].breachMap.join(' '));
+      }
     }
   }
 }

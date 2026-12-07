@@ -30,6 +30,11 @@ export interface BotProfile {
   launchEarly: boolean;
   /** Buys only tier-1 towers until the tower cap, and upgrades only after that (the "spam every pad" strategy). */
   noUpgrades?: boolean;
+  /**
+   * Reacts to a failing shortcut ridge (TileState.shortcutGain) by building a tower on it, which stops
+   * erosion there, once its integrity falls to this level. Undefined = never notices.
+   */
+  braceShortcutsAt?: number;
 }
 
 export const BOT_PROFILES: Record<string, BotProfile> = {
@@ -43,6 +48,7 @@ export const BOT_PROFILES: Record<string, BotProfile> = {
     towersBase: 3,
     towersPerWave: 0.8,
     launchEarly: false,
+    braceShortcutsAt: 0.75,
   },
   /** The expert minus fusion: the gap between the two is what fusion is worth. */
   nofuse: {
@@ -55,6 +61,7 @@ export const BOT_PROFILES: Record<string, BotProfile> = {
     towersBase: 3,
     towersPerWave: 0.8,
     launchEarly: false,
+    braceShortcutsAt: 0.75,
   },
   solid: {
     name: 'solid',
@@ -66,6 +73,7 @@ export const BOT_PROFILES: Record<string, BotProfile> = {
     towersBase: 3,
     towersPerWave: 1.0,
     launchEarly: false,
+    braceShortcutsAt: 0.55,
   },
   casual: {
     name: 'casual',
@@ -77,6 +85,7 @@ export const BOT_PROFILES: Record<string, BotProfile> = {
     towersBase: 2,
     towersPerWave: 1.2,
     launchEarly: false,
+    braceShortcutsAt: 0.3,
   },
   /** Fills the tower cap with tier-1 towers first, then upgrades. */
   spam: {
@@ -185,6 +194,17 @@ export class BalanceBot {
     if (this.profile.fuses && this.tryFuse()) return true;
 
     const towers = g.towers.towers;
+    // A shortcut ridge about to breach comes first: build on it (occupied tiles can't erode), saving up if needed
+    const brace = this.profile.braceShortcutsAt;
+    if (brace !== undefined && towers.length < ECONOMY.maxTowers) {
+      const failing = g.grid.tiles.find(
+        (t) => t.shortcutGain > 0 && (t.kind === 'ridge' || t.kind === 'wall') && !t.towerInstanceId && t.integrity <= brace
+      );
+      if (failing) {
+        const id = this.nextBuildType(g.waveNumber) ?? 'cryo';
+        return g.place(id, failing.x, failing.z);
+      }
+    }
     const nextWave = g.waveNumber + (g.waves.waveActive ? 0 : 1);
 
     // Roles: anti-air before the first air wave, cloak sight before the first boss

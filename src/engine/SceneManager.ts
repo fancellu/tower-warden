@@ -599,6 +599,13 @@ export class SceneManager {
         mat.color.set('#5e0f40');
         mat.emissive.set('#ff2a85');
         mat.emissiveIntensity = 1.2;
+      } else if ((t.kind === 'ridge' || t.kind === 'wall') && t.shortcutGain > 0) {
+        // Shortcut ridge: amber hazard glow, brightening as it weakens, so the weak point reads at a glance
+        const damaged = t.integrity < 0.995;
+        mat.map = damaged ? this.crackedTex : this.gridTex;
+        mat.color.set('#c98a3a');
+        mat.emissive.set(t.frozenTimer > 0 ? '#7ef9ff' : t.resinCoat > 0.2 ? '#ff2a85' : '#ff9a1f');
+        mat.emissiveIntensity = 0.55 + (1 - t.integrity) * 1.8;
       } else if (t.kind === 'wall') {
         const damaged = t.integrity < 0.995;
         mat.map = damaged ? this.crackedTex : this.gridTex;
@@ -1292,8 +1299,8 @@ export class SceneManager {
     const rightX = -Math.sin(this.camYaw);
     const rightZ = Math.cos(this.camYaw);
 
-    this.camTarget.x += (rightX * -dx + forwardX * dy) * scale;
-    this.camTarget.z += (rightZ * -dx + forwardZ * dy) * scale;
+    this.camTarget.x += (rightX * -dx + forwardX * -dy) * scale;
+    this.camTarget.z += (rightZ * -dx + forwardZ * -dy) * scale;
     this.camTarget.x = Math.max(0, Math.min(GRID_SIZE - 1, this.camTarget.x));
     this.camTarget.z = Math.max(0, Math.min(GRID_SIZE - 1, this.camTarget.z));
     this.updateCameraTransform();

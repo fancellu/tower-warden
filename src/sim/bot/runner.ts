@@ -58,6 +58,18 @@ export interface RunResult {
   towers: string[];
   creditsBanked: number;
   time: number;
+  breaches: number;
+  erosionDone: number;
+  /** Tiles left damaged (integrity < 1, not breached) at the end. */
+  tilesDamaged: number;
+  /** Shortest spawn -> core route length, at the start and at the end (breaches can shorten it). */
+  routeStart: number;
+  routeEnd: number;
+  /** Shortest route seen at any moment (ridges flooded past 1.2 fluid are walkable while flooded). */
+  routeMin: number;
+  breachMap: string[];
+  /** Wave in which the first shortcut-guarding tile breached (0 = never). */
+  shortcutWave: number;
 }
 
 export function runOnce(
@@ -65,17 +77,26 @@ export function runOnce(
   profile: BotProfile,
   seed: number,
   hpScale = 1,
-  meta: MetaPreset = 'fresh'
+  meta: MetaPreset = 'fresh',
+  erosionScale = 1
 ): RunResult {
   const realRandom = Math.random;
   const rand = mulberry32(seed * 7919 + sector * 104729);
   Math.random = rand; // the sim uses Math.random for jitter: make runs reproducible
   try {
-    const game = new HeadlessGame(sector, { enemyHpScale: hpScale, meta: metaPreset(meta) });
+    const game = new HeadlessGame(sector, { enemyHpScale: hpScale, meta: metaPreset(meta), erosionScale });
+    const route = () => Math.min(...game.grid.spawns.map((sp) => game.flow.getDistance(game.grid, sp.x, sp.z)));
+    const routeStart = route();
     const bot = new BalanceBot(game, profile, mulberry32(seed + 17));
+    let routeMin = routeStart;
+    let lastRouteCheck = 0;
     while (game.outcome === 'playing' && game.time < MAX_TIME) {
       bot.tick(DT);
       game.step(DT);
+      if (game.time - lastRouteCheck >= 0.5) {
+        lastRouteCheck = game.time;
+        routeMin = Math.min(routeMin, route());
+      }
     }
     const worst = game.waveLog.reduce((w, l) => (l.hpLost > w.hpLost ? { wave: l.wave, hpLost: l.hpLost } : w), {
       wave: 0,
@@ -94,6 +115,14 @@ export function runOnce(
       towers: game.towers.towers.map((t) => (t.def.evolvedFrom ? t.def.id.toUpperCase() : `${t.def.id}${t.tier + 1}`)),
       creditsBanked: game.credits,
       time: game.time,
+      breaches: game.breaches.length,
+      erosionDone: game.erosionDone,
+      tilesDamaged: game.grid.tiles.filter((t) => (t.kind === 'wall' || t.kind === 'ridge') && t.integrity < 0.999).length,
+      routeStart,
+      routeEnd: route(),
+      routeMin,
+      shortcutWave: game.breaches.find((b) => (game.grid.get(b.x, b.z)?.shortcutGain ?? 0) > 0)?.wave ?? 0,
+      breachMap: game.breaches.map((b) => `${b.x},${b.z}@w${b.wave}`),
     };
   } finally {
     Math.random = realRandom;

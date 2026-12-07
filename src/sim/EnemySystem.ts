@@ -161,7 +161,7 @@ export class EnemySystem {
 
         // Sample flow from the current tile and steer toward the center of the next road tile
         // so ground units stay centered on cyan road lanes around 90-degree turns.
-        const vec = flow.sampleFlow(grid, tx, tz);
+        const vec = flow.sampleFlow(grid, tx, tz, e.id);
         const targetX = tx + vec.vx;
         const targetZ = tz + vec.vz;
         const dxToTarget = targetX - e.x;

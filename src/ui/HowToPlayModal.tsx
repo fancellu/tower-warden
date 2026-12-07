@@ -93,10 +93,12 @@ export const HowToPlayModal: React.FC = () => {
           >
             <strong style={{ color: '#ff4ecd', fontSize: 14 }}>2. DIGITAL FLUID &amp; EROSION</strong>
             <p style={{ margin: '6px 0 0', fontSize: 12, color: '#f3e8ff', lineHeight: 1.45 }}>
-              Enemies leave glowing digital fluid that <strong>pools at corners &amp; barriers</strong>.
-              High fluid pressure <strong>erodes pink ridges</strong> until they breach into new
-              shortcuts! Counter erosion by freezing pools (Cryo), coating walls (Synth-Resin), or
-              blocking lanes (Hardlight Pylon).
+              Enemies leave glowing digital fluid that <strong>pools at corners &amp; barriers</strong>,
+              slowing them and conducting Tesla arcs, and a flooded lane pushes traffic onto the
+              other route. Pressure <strong>erodes walls &amp; ridges</strong>. Most breaches are harmless
+              notches, but <strong style={{ color: '#ffb347' }}>amber ridges guard shortcuts</strong>:
+              if one breaks, the swarm's route gets several tiles shorter. Protect them with Synth-Resin,
+              Cryo freezes, the Restore power, or by building a tower on them (occupied tiles can't erode).
             </p>
           </div>
 

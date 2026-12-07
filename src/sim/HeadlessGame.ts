@@ -20,6 +20,8 @@ export interface HeadlessOptions {
   /** Extra multiplier on every enemy's HP, on top of the wave scaling (for difficulty sweeps). */
   enemyHpScale?: number;
   meta?: MetaSaveState;
+  /** Scales all wall/ridge erosion (fluid pressure and enemy contact). 0 turns erosion off. For studies. */
+  erosionScale?: number;
 }
 
 export interface WaveLog {
@@ -45,6 +47,10 @@ export class HeadlessGame {
   public time = 0;
   public creditsEarned = 0;
   public readonly waveLog: WaveLog[] = [];
+  /** Every tile that breached, and the wave it happened in. */
+  public readonly breaches: { x: number; z: number; wave: number }[] = [];
+  /** Total wall/ridge integrity removed by erosion (1 = one tile's worth). */
+  public erosionDone = 0;
 
   public activeCooldowns = [0, 0, 0, 0];
   private activeOverclockTimer = 0;
@@ -55,7 +61,18 @@ export class HeadlessGame {
     this.sector = SECTORS[sectorIndex];
     this.grid = new GridMap(this.sector);
     this.flow = new FluidFlowField(this.grid.size);
+    FluidFlowField.markShortcuts(this.grid);
     this.flow.recompute(this.grid);
+    // Measure (and optionally scale) every erosion hit, from fluid pressure or enemy contact alike
+    const scale = opts.erosionScale ?? 1;
+    const applyErosion = this.grid.applyErosion.bind(this.grid);
+    this.grid.applyErosion = (x, z, amount, resist) => {
+      const before = this.grid.get(x, z)?.integrity ?? 0;
+      const breached = applyErosion(x, z, amount * scale, resist);
+      this.erosionDone += before - (this.grid.get(x, z)?.integrity ?? before);
+      if (breached) this.breaches.push({ x, z, wave: this.waveNumber });
+      return breached;
+    };
     this.meta = new MetaSystem(opts.meta ?? createInitialMetaState());
     this.hpScale = opts.enemyHpScale ?? 1;
     const mods = this.meta.computeModifiers();

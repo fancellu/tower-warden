@@ -33,6 +33,8 @@ import { SceneManager } from './SceneManager';
 /** Exchange rate when a cleared sector's credits (bank + tower resale) are salvaged into Shards. */
 const SALVAGE_CREDITS_PER_SHARD = 40;
 const RETRO_FX_KEY = 'tower-warden-fx-v1';
+/** Alert when a shortcut-guarding wall/ridge falls to this integrity. */
+const SHORTCUT_WARN_INTEGRITY = 0.4;
 
 function loadRetroFxSetting(): boolean {
   const q = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('fx') : null;
@@ -72,6 +74,8 @@ export class GameEngine {
   private sectorRewards: SectorRewards | null = null;
   private gameSpeed: 1 | 2 = 1;
   private retroFx = true;
+  /** Shortcut tiles already warned about this sector (tile index). */
+  private readonly shortcutWarned = new Set<number>();
   private selectedBuildTower: TowerId | null = null;
   private selectedTowerId: string | null = null;
   private selectedEnemyId: number | null = null;
@@ -140,7 +144,9 @@ export class GameEngine {
     this.sector = SECTORS[index] ?? SECTORS[0];
     this.grid = new GridMap(this.sector);
     this.flow = new FluidFlowField(this.grid.size);
+    FluidFlowField.markShortcuts(this.grid);
     this.flow.recompute(this.grid);
+    this.shortcutWarned.clear();
 
     this.enemies = new EnemySystem();
     this.towers = new TowerSystem();
@@ -708,12 +714,33 @@ export class GameEngine {
       combat.resinResistanceBonus
     );
     if (breached || this.grid.recentBreaches.length > 0) {
+      let shortcut = 0;
       for (const b of this.grid.recentBreaches) {
         this.sceneMgr.spawnErosionSparks(b.x, b.z, true);
+        shortcut = Math.max(shortcut, this.grid.get(b.x, b.z)?.shortcutGain ?? 0);
       }
       this.grid.recentBreaches = [];
       this.audio.playBreach();
-      this.setAlert('TERRAIN BREACHED! Fluid cutting new channel', 2.8);
+      if (shortcut > 0) {
+        this.setAlert(`SHORTCUT BREACHED! Swarm rerouting through the gap (${shortcut} tiles shorter)`, 4);
+        this.sceneMgr.addShake(0.35);
+      } else {
+        this.setAlert('Terrain breached: fluid cut a notch in the wall', 2);
+      }
+    }
+
+    // Warn once when a ridge that guards a shortcut is close to failing
+    for (const er of this.grid.recentErosions) {
+      const t = this.grid.get(er.x, er.z);
+      if (!t || t.shortcutGain <= 0 || er.integrity > SHORTCUT_WARN_INTEGRITY) continue;
+      const key = this.grid.idx(er.x, er.z);
+      if (this.shortcutWarned.has(key)) continue;
+      this.shortcutWarned.add(key);
+      this.setAlert(
+        `RIDGE FAILING (${Math.round(er.integrity * 100)}%): a breach opens a ${t.shortcutGain}-tile shortcut. Resin, Cryo, Restore, or build on it!`,
+        4.5
+      );
+      this.audio.playBreach();
     }
 
     if (this.grid.recentErosions.length > 0) {
@@ -899,7 +926,10 @@ export class GameEngine {
           resinCoat: t.resinCoat,
           barrierHp: Math.round(t.barrierHp),
           barrierMaxHp: t.barrierMaxHp,
-          hint: hints[t.kind] ?? '',
+          hint:
+            t.shortcutGain > 0 && (t.kind === 'wall' || t.kind === 'ridge')
+              ? `SHORTCUT RIDGE: if this breaches, the swarm's route gets ${t.shortcutGain} tiles shorter. Protect it with Synth-Resin, Cryo freezes, the Restore power, or build a tower on it (occupied tiles can't erode).`
+              : hints[t.kind] ?? '',
         };
       }
     }
