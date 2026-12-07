@@ -1,3 +1,4 @@
+import { ECONOMY } from '../data/economy';
 import React from 'react';
 import { useGameStore } from '../store/gameStore';
 
@@ -136,6 +137,12 @@ export const HowToPlayModal: React.FC = () => {
               <strong style={{ color: '#ffd166' }}>Tower Fusion:</strong> two max-tier (T3) towers side by
               side can <strong>FUSE</strong> into one of 8 evolutions (e.g. Napalm + Tesla = Plasma
               Railgun). Select a T3 tower to see what it can become.
+            </p>
+            <p style={{ margin: '6px 0 0', fontSize: 12, color: '#f3e8ff', lineHeight: 1.45 }}>
+              <strong style={{ color: '#ffd166' }}>Tower Limit &amp; Build Tax:</strong> you can build anywhere, but at most{' '}
+              {ECONOMY.maxTowers} towers at once, and every tower you own makes the next one{' '}
+              {Math.round(ECONOMY.buildCostRamp * 100)}% pricier to build. Upgrades never get pricier, so a few strong
+              towers beat a carpet of weak ones (and fusing two into one lowers the tax).
             </p>
           </div>
         </div>

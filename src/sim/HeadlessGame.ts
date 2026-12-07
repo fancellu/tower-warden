@@ -1,5 +1,8 @@
+import { ECONOMY, killReward } from '../data/economy';
+import { ECLIPSE_RADIUS, META_MODULES, REACTOR_CREDITS } from '../data/metaModules';
 import { SECTORS, type SectorDef, type WaveDef } from '../data/sectors';
 import { TOWER_LIST, type TowerId } from '../data/towers';
+import { applyDamageToEnemy, findDensestEnemyCluster } from './CombatSystem';
 import { EnemySystem } from './EnemySystem';
 import { FluidFlowField } from './FluidFlowField';
 import { GridMap } from './GridMap';
@@ -43,6 +46,8 @@ export class HeadlessGame {
   public creditsEarned = 0;
   public readonly waveLog: WaveLog[] = [];
 
+  public activeCooldowns = [0, 0, 0, 0];
+  private activeOverclockTimer = 0;
   private readonly hpScale: number;
   private readonly scaled = new WeakSet<object>();
 
@@ -115,6 +120,55 @@ export class HeadlessGame {
     return this.resonance.activatePower(chosen, this.grid, this.enemies, this.towers, this.combat).ok;
   }
 
+  /** Mirrors GameEngine.triggerActiveSlot (sim effects only). */
+  public triggerActive(slotIndex: number): boolean {
+    if (this.outcome !== 'playing') return false;
+    const modId = this.meta.state.equippedActive[slotIndex];
+    if (!modId || (this.activeCooldowns[slotIndex] ?? 0) > 0) return false;
+    const mod = META_MODULES[modId];
+    if (!mod) return false;
+    const mods = this.combat;
+    const all = this.enemies.enemies;
+    if (mod.effectKey === 'active_emp' || mod.effectKey === 'evolved_eclipse') {
+      for (const e of all) {
+        e.stunTimer = Math.max(e.stunTimer, 2.8);
+        e.revealedTimer = Math.max(e.revealedTimer, 4.5);
+      }
+      if (mod.effectKey === 'evolved_eclipse') {
+        const c = findDensestEnemyCluster(all, ECLIPSE_RADIUS, this.grid.corePos);
+        for (const e of all) {
+          if (Math.hypot(e.x - c.x, e.z - c.z) > ECLIPSE_RADIUS) continue;
+          e.stunTimer = Math.max(e.stunTimer, 3.5);
+          applyDamageToEnemy(e, { amount: 720, type: 'fire', isAoE: true }, mods, this.grid, all);
+        }
+      }
+    } else if (mod.effectKey === 'active_lance') {
+      const { x, z } = findDensestEnemyCluster(all, 3.6, this.grid.corePos);
+      for (const e of all) {
+        if (Math.hypot(e.x - x, e.z - z) > 3.6) continue;
+        applyDamageToEnemy(e, { amount: 210, type: 'fire', isAoE: true }, mods, this.grid, all);
+        applyDamageToEnemy(e, { amount: 210, type: 'electricity', isAoE: true }, mods, this.grid, all);
+      }
+    } else if (mod.effectKey === 'active_repair' || mod.effectKey === 'evolved_geo') {
+      const geo = mod.effectKey === 'evolved_geo';
+      this.grid.repairTerrain(12, 12, 24, geo ? 0.8 : 0.55);
+      if (geo) {
+        for (const t of this.grid.tiles) if (t.kind === 'wall' || t.kind === 'ridge') this.grid.reinforceTile(t.x, t.z, 1.0);
+        for (const e of all) {
+          if (e.def.domain !== 'ground') continue;
+          e.slowAmount = Math.max(e.slowAmount, 0.65);
+          e.slowTimer = Math.max(e.slowTimer, 4.0);
+        }
+      }
+    } else if (mod.effectKey === 'active_overclock' || mod.effectKey === 'evolved_reactor') {
+      this.activeOverclockTimer = mod.effectKey === 'evolved_reactor' ? 8.0 : 7.0;
+      this.towers.cleanseAllEmp();
+      if (mod.effectKey === 'evolved_reactor') this.credits += REACTOR_CREDITS;
+    }
+    this.activeCooldowns[slotIndex] = mod.cooldown ?? 22;
+    return true;
+  }
+
   private spend(cost: number): void {
     this.credits -= cost;
     this.resonance.onTowerSpent(cost);
@@ -126,10 +180,14 @@ export class HeadlessGame {
     if (this.outcome !== 'playing') return;
     this.time += dt;
     const { combat } = this.meta.computeModifiers();
+    for (let i = 0; i < this.activeCooldowns.length; i++) {
+      this.activeCooldowns[i] = Math.max(0, this.activeCooldowns[i] - dt);
+    }
+    this.activeOverclockTimer = Math.max(0, this.activeOverclockTimer - dt);
 
     this.waves.update(dt, this.sector, this.grid, this.enemies, () => {
-      this.credits += 35;
-      this.creditsEarned += 35;
+      this.credits += ECONOMY.waveClearCredits;
+      this.creditsEarned += ECONOMY.waveClearCredits;
       if (this.waves.sectorComplete && this.hp > 0) this.outcome = 'victory';
     }, (wave) => this.onWaveStarted(wave));
     this.applyHpScale();
@@ -147,7 +205,7 @@ export class HeadlessGame {
       this.flow,
       this.enemies,
       combat,
-      this.resonance.getTowerFireRateMultiplier(),
+      this.resonance.getTowerFireRateMultiplier() * (this.activeOverclockTimer > 0 ? 1.65 : 1),
       undefined,
       this.resonance.value
     );
@@ -169,8 +227,9 @@ export class HeadlessGame {
         if (this.hp <= 0) this.outcome = 'defeat';
       },
       (killed) => {
-        this.credits += killed.def.rewardCredits;
-        this.creditsEarned += killed.def.rewardCredits;
+        const bounty = killReward(killed.def.rewardCredits);
+        this.credits += bounty;
+        this.creditsEarned += bounty;
         this.resonance.onEnemyKilled();
       }
     );

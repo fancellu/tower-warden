@@ -1,5 +1,6 @@
 import React from 'react';
 import { useShallow } from 'zustand/react/shallow';
+import { buildCost, ECONOMY } from '../data/economy';
 import { META_MODULES } from '../data/metaModules';
 import { TOWER_LIST } from '../data/towers';
 import type { GameEngine } from '../engine/GameEngine';
@@ -27,10 +28,12 @@ export const BuildDock: React.FC<Props> = ({ engine }) => {
       cd3: Math.ceil(st.activeCooldowns[3] ?? 0),
       selectedBuildTower: st.selectedBuildTower,
       credits: st.credits,
+      towersOwned: st.towersOwned,
       setMetaModalOpen: st.setMetaModalOpen,
     }))
   );
   const cooldowns = [s.cd0, s.cd1, s.cd2, s.cd3];
+  const atCap = s.towersOwned >= ECONOMY.maxTowers;
   const unlockedSet = new Set(s.unlockedTowers);
   const unlockedTowers = TOWER_LIST.filter((t) => unlockedSet.has(t.id));
   const lockedTowers = TOWER_LIST.filter((t) => !unlockedSet.has(t.id));
@@ -166,16 +169,36 @@ export const BuildDock: React.FC<Props> = ({ engine }) => {
             alignItems: 'center',
           }}
         >
+          <div
+            title={`Tower limit: build anywhere, but at most ${ECONOMY.maxTowers} towers at once. Upgrade, fuse or sell to make room.`}
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              minWidth: 52,
+              padding: '4px 6px',
+              borderRadius: 8,
+              border: `1px solid ${atCap ? '#ff2a85' : 'rgba(255,255,255,0.18)'}`,
+              color: atCap ? '#ff2a85' : '#d8c8ff',
+              fontSize: 10,
+              lineHeight: 1.2,
+            }}
+          >
+            <span>TOWERS</span>
+            <strong style={{ fontSize: 15, color: atCap ? '#ff2a85' : '#fff' }}>
+              {s.towersOwned}/{ECONOMY.maxTowers}
+            </strong>
+          </div>
           {unlockedTowers.map((tw) => {
             const selected = s.selectedBuildTower === tw.id;
-            const cost = tw.tiers[0].cost;
-            const affordable = s.credits >= cost;
+            const cost = buildCost(tw.tiers[0].cost, s.towersOwned);
+            const affordable = s.credits >= cost && !atCap;
             return (
               <button
                 key={tw.id}
                 className={selected ? 'tower-card tower-card-selected' : 'tower-card'}
                 onClick={() => engine?.selectBuildTower(tw.id)}
-                title={`${tw.name} (${tw.damageType.toUpperCase()}) — ${tw.description} ${tw.erosionNote}`}
+                title={`${tw.name} (${tw.damageType.toUpperCase()}) — ${tw.description} ${tw.erosionNote} Build price rises ${Math.round(ECONOMY.buildCostRamp * 100)}% for every tower you own (base ${tw.tiers[0].cost}); upgrades are not affected.`}
                 style={{
                   minWidth: 96,
                   padding: '6px 8px',

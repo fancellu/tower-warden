@@ -13,6 +13,11 @@ export interface MetaModuleDef {
   effectKey: string;
 }
 
+/** Eclipse Annihilator's strike radius (its EMP stun still covers the whole map). */
+export const ECLIPSE_RADIUS = 5;
+/** Credits Hyper Reactor mints per activation (was 75: a gold printer on a 24s cooldown). */
+export const REACTOR_CREDITS = 25;
+
 export const META_MODULES: Record<string, MetaModuleDef> = {
   // Base Passives
   cryo_core: {
@@ -155,7 +160,7 @@ export const META_MODULES: Record<string, MetaModuleDef> = {
     cooldown: 22,
     color: '#ff4ecd',
     recipe: ['emergency_emp', 'solar_lance'],
-    description: 'EVOLVED: Reveals cloaked bosses, stuns 3.5s, and drops 720 orbital AoE damage.',
+    description: 'EVOLVED: Map-wide EMP (stun 2.8s, reveals cloaks), then an eclipse strike on the densest cluster: 720 damage & 3.5s stun in a wide radius.',
     effectKey: 'evolved_eclipse',
   },
   synth_bastion: {
@@ -178,7 +183,7 @@ export const META_MODULES: Record<string, MetaModuleDef> = {
     cooldown: 24,
     color: '#ffaa2b',
     recipe: ['overclock_pulse', 'shard_miner'],
-    description: 'EVOLVED: +75% tower fire rate for 8s, cleanses EMP, and mints +75 credits.',
+    description: 'EVOLVED: +65% tower fire rate for 8s, cleanses EMP, and mints +25 credits.',
     effectKey: 'evolved_reactor',
   },
   thermobaric_virus: {

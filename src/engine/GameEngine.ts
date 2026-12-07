@@ -1,4 +1,5 @@
-import { META_MODULES } from '../data/metaModules';
+import { ECONOMY, killReward } from '../data/economy';
+import { ECLIPSE_RADIUS, META_MODULES, REACTOR_CREDITS } from '../data/metaModules';
 import { SECTORS, type SectorDef, type WaveDef } from '../data/sectors';
 import {
   EVOLVED_TOWER_DEFS,
@@ -294,7 +295,7 @@ export class GameEngine {
         this.sceneMgr.showSelectedRange(x, z, this.towers.getEffectiveRange(res.tower));
         this.syncHudImmediate();
       } else {
-        this.setAlert('Cannot place here or insufficient Credits', 2.2);
+        this.setAlert(res.reason ?? 'Cannot place here', 2.2);
       }
       return;
     }
@@ -500,18 +501,23 @@ export class GameEngine {
 
     if (mod.effectKey === 'active_emp' || mod.effectKey === 'evolved_eclipse') {
       const eclipse = mod.effectKey === 'evolved_eclipse';
-      const stunDur = eclipse ? 3.5 : 2.8;
+      const stunDur = 2.8;
       const targets = this.enemies.enemies.map((e) => this.enemyPoint(e));
+      // EMP half: map-wide stun & cloak reveal
       for (const e of this.enemies.enemies) {
         e.stunTimer = Math.max(e.stunTimer, stunDur);
         e.revealedTimer = Math.max(e.revealedTimer, 4.5);
-        if (eclipse) {
-          applyDamageToEnemy(e, { amount: 720, type: 'fire', isAoE: true }, mods, this.grid, this.enemies.enemies);
-        }
       }
       if (eclipse) {
-        const half = this.grid.size / 2 - 0.5;
-        this.powerFx.eclipse({ x: half, z: half }, targets, stunDur);
+        // Lance half: the eclipse strike lands on the densest cluster only
+        const c = findDensestEnemyCluster(this.enemies.enemies, ECLIPSE_RADIUS, this.grid.corePos);
+        const struck = this.enemies.enemies.filter((e) => Math.hypot(e.x - c.x, e.z - c.z) <= ECLIPSE_RADIUS);
+        const struckPts = struck.map((e) => this.enemyPoint(e));
+        for (const e of struck) {
+          e.stunTimer = Math.max(e.stunTimer, 3.5);
+          applyDamageToEnemy(e, { amount: 720, type: 'fire', isAoE: true }, mods, this.grid, this.enemies.enemies);
+        }
+        this.powerFx.eclipse(c, struckPts, 3.5);
         this.audio.playPower('eclipse');
       } else {
         this.powerFx.stunWave(this.grid.corePos, targets, '#4cf6ff', stunDur);
@@ -568,7 +574,7 @@ export class GameEngine {
       this.towers.cleanseAllEmp();
       this.powerFx.towerSurge(this.towerPoints(), '#ffd166', '#4cf6ff');
       if (mod.effectKey === 'evolved_reactor') {
-        this.credits += 75;
+        this.credits += REACTOR_CREDITS;
         this.powerFx.creditFountain(this.grid.corePos.x, this.grid.corePos.z);
       }
       this.audio.playPower('overclock');
@@ -648,7 +654,7 @@ export class GameEngine {
     this.waves.update(dt, this.sector, this.grid, this.enemies, (clearedWave) => {
       const shards = Math.round(clearedWave.shardReward * shardRewardMult);
       this.meta.addShards(shards);
-      this.credits += 35;
+      this.credits += ECONOMY.waveClearCredits;
       this.setAlert(`WAVE ${clearedWave.waveNumber} CLEARED (+${shards} Shards)`, 3.2);
       if (this.waves.sectorComplete && this.hp > 0) {
         this.outcome = 'victory';
@@ -736,7 +742,7 @@ export class GameEngine {
         }
       },
       (killed) => {
-        this.credits += killed.def.rewardCredits;
+        this.credits += killReward(killed.def.rewardCredits);
         this.resonance.onEnemyKilled();
         this.sceneMgr.spawnEnemyDeath(killed);
         this.audio.playEnemyDeath(killed.def.isBoss, killed.def.scale);
@@ -898,6 +904,7 @@ export class GameEngine {
       overclockTimer: this.resonance.overclockTimer,
       activeCooldowns: [...this.activeCooldowns],
       selectedBuildTower: this.selectedBuildTower,
+      towersOwned: this.towers.towers.length,
       selectedTower,
       selectedEnemy,
       selectedTile,

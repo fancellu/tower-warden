@@ -4,12 +4,17 @@
  *   npm run balance                         # all sectors, all profiles, 6 seeds each
  *   npm run balance -- --seeds 12 --sectors 0,1 --profiles expert
  *   npm run balance -- --fusion [--sector 1]   # each fusion recipe vs its two unfused towers
+ *   npm run balance -- --meta veteran      # fresh (default) | unlocked (all towers) | veteran (+2 evolved passives, EMP+Overclock) | eclipse (Eclipse+Reactor)
+ *   npm run balance -- --gold 0.7          # try a kill-bounty multiplier without editing data/economy.ts
+ *   npm run balance -- --ramp 0.08         # try a build-cost ramp (each owned tower adds 8% to the next build)
+ *   npm run balance -- --cap 12            # try a different tower limit
  *   npm run balance -- --sweep              # also find each sector's breaking point (enemy HP scale)
  */
+import { ECONOMY } from '../../data/economy';
 import { SECTORS } from '../../data/sectors';
 import { BOT_PROFILES } from './BalanceBot';
 import { fusionReport } from './fusionBench';
-import { runOnce } from './runner';
+import { runOnce, type MetaPreset } from './runner';
 
 function pct(n: number): string {
   return `${Math.round(n * 100)}%`.padStart(4);
@@ -27,6 +32,10 @@ function main(): void {
   const profiles = (arg('profiles', argv) ?? Object.keys(BOT_PROFILES).join(',')).split(',').map((p) => BOT_PROFILES[p]);
   const sweep = argv.includes('--sweep');
   const verbose = argv.includes('--verbose');
+  const meta = (arg('meta', argv) ?? 'fresh') as MetaPreset;
+  if (arg('gold', argv)) ECONOMY.killRewardMult = Number(arg('gold', argv));
+  if (arg('ramp', argv)) ECONOMY.buildCostRamp = Number(arg('ramp', argv));
+  if (arg('cap', argv)) ECONOMY.maxTowers = Number(arg('cap', argv));
   if (argv.includes('--fusion')) {
     fusionReport(Number(arg('sector', argv) ?? 1));
     return;
@@ -36,7 +45,7 @@ function main(): void {
   console.log('sector               profile  win%  avgHP%  minHP%  worst wave (avg HP lost)   losses died at');
   for (const s of sectors) {
     for (const p of profiles) {
-      const runs = Array.from({ length: seeds }, (_, i) => runOnce(s, p, i + 1));
+      const runs = Array.from({ length: seeds }, (_, i) => runOnce(s, p, i + 1, 1, meta));
       const wins = runs.filter((r) => r.outcome === 'victory');
       const hpFrac = runs.map((r) => r.hpLeft / r.maxHp);
       const worstByWave = new Map<number, number>();
@@ -59,14 +68,14 @@ function main(): void {
 
   if (sweep) {
     console.log('\nBreaking point: largest enemy-HP multiplier each profile still wins on most seeds');
-    const scales = [0.6, 0.7, 0.8, 0.9, 1, 1.15, 1.3, 1.5, 1.75, 2, 2.5, 3, 4, 5, 6];
+    const scales = [0.6, 0.7, 0.8, 0.9, 1, 1.15, 1.3, 1.5, 1.75, 2, 2.5, 3, 4, 5, 6, 8];
     const sweepSeeds = Math.max(3, Math.min(seeds, 4));
     for (const s of sectors) {
       const parts: string[] = [];
       for (const p of profiles) {
         let survived = 0;
         for (const k of scales) {
-          const wins = Array.from({ length: sweepSeeds }, (_, i) => runOnce(s, p, i + 1, k)).filter(
+          const wins = Array.from({ length: sweepSeeds }, (_, i) => runOnce(s, p, i + 1, k, meta)).filter(
             (r) => r.outcome === 'victory'
           ).length;
           if (wins * 2 > sweepSeeds) survived = k;

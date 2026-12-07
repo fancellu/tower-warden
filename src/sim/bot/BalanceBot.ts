@@ -1,3 +1,4 @@
+import { ECONOMY } from '../../data/economy';
 import { ENEMY_DEFS } from '../../data/enemies';
 import { FUSION_RECIPES, TOWER_DEFS, type TowerId } from '../../data/towers';
 import type { HeadlessGame } from '../HeadlessGame';
@@ -27,6 +28,8 @@ export interface BotProfile {
   towersPerWave: number;
   /** Launch the next wave as soon as the last one clears (early-launch bonus) instead of waiting. */
   launchEarly: boolean;
+  /** Buys only tier-1 towers until the tower cap, and upgrades only after that (the "spam every pad" strategy). */
+  noUpgrades?: boolean;
 }
 
 export const BOT_PROFILES: Record<string, BotProfile> = {
@@ -74,6 +77,19 @@ export const BOT_PROFILES: Record<string, BotProfile> = {
     towersBase: 2,
     towersPerWave: 1.2,
     launchEarly: false,
+  },
+  /** Fills the tower cap with tier-1 towers first, then upgrades. */
+  spam: {
+    name: 'spam',
+    placementSloppiness: 1,
+    thinkInterval: 0.5,
+    fuses: false,
+    usesPowers: false,
+    reserve: 0,
+    towersBase: 999,
+    towersPerWave: 0,
+    launchEarly: false,
+    noUpgrades: true,
   },
 };
 
@@ -146,11 +162,13 @@ export class BalanceBot {
 
   private usePowers(): void {
     const g = this.game;
-    if (g.resonance.powerCooldown > 0) return;
     const live = g.enemies.enemies.filter((e) => !e.dead && !e.reachedCore);
     if (live.length === 0) return;
     const bossAlive = live.some((e) => e.def.isBoss);
-    if (live.length >= 6 || bossAlive) g.power();
+    if (live.length >= 6 || bossAlive) {
+      if (g.resonance.powerCooldown <= 0) g.power();
+      for (let i = 0; i < g.meta.state.equippedActive.length; i++) g.triggerActive(i);
+    }
   }
 
   private unlocked(): TowerId[] {
@@ -180,13 +198,20 @@ export class BalanceBot {
     const upgradeCost = (t: TowerInstance) => t.def.tiers[t.tier + 1].cost - (fusionPair.has(t.id) ? 1 : 0);
     const upgradable = towers.filter((t) => t.tier < 2 && !t.def.evolvedFrom).sort((a, b) => upgradeCost(a) - upgradeCost(b));
 
-    if (towers.length < wanted || upgradable.length === 0) {
+    // Spam builds tier-1 towers until the cap, then has to upgrade like everyone else
+    if (this.profile.noUpgrades && towers.length < ECONOMY.maxTowers) {
+      const id = this.nextBuildType(nextWave);
+      return id ? this.build(id, this.isAirTower(id) && this.airShare(nextWave) > 0.3 ? 'air' : 'auto') : false;
+    }
+    const capped = towers.length >= ECONOMY.maxTowers;
+    if (!capped && (towers.length < wanted || upgradable.length === 0)) {
       const id = this.nextBuildType(nextWave);
       if (id && this.build(id, this.isAirTower(id) && this.airShare(nextWave) > 0.3 ? 'air' : 'auto')) return true;
       if (upgradable.length === 0) return false;
     }
     // Upgrade the cheapest (fusion partners count as a bit cheaper); otherwise save up for it
     const t = upgradable[0];
+    if (!t) return false;
     if (t.def.tiers[t.tier + 1].cost <= this.budget()) return g.upgrade(t.id);
     return false;
   }
@@ -242,7 +267,7 @@ export class BalanceBot {
   private build(id: TowerId, focus: 'ground' | 'air' | 'auto' = 'auto'): boolean {
     const g = this.game;
     const def = TOWER_DEFS[id];
-    if (def.tiers[0].cost > this.budget()) return false;
+    if (g.towers.buildCost(id) > this.budget()) return false;
     const partners = this.profile.fuses ? this.partnersOf(id) : new Set<TowerId>();
     const scored = this.spots
       .filter((s) => g.grid.canPlaceTower(s.x, s.z, id))

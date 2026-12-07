@@ -121,7 +121,7 @@ export const SECTORS: SectorDef[] = [
     difficulty: 1,
     startingCredits: 300,
     startingHp: 25,
-    enemyHpMult: 1.6,
+    enemyHpMult: 2.5,
     clearShardBonus: 45,
     palette: {
       gridLine: '#00f0ff',
@@ -166,7 +166,7 @@ export const SECTORS: SectorDef[] = [
     difficulty: 2,
     startingCredits: 330,
     startingHp: 25,
-    enemyHpMult: 1.4,
+    enemyHpMult: 2.4,
     clearShardBonus: 65,
     palette: {
       gridLine: '#34ffd2',
@@ -211,7 +211,7 @@ export const SECTORS: SectorDef[] = [
     difficulty: 3,
     startingCredits: 360,
     startingHp: 22,
-    enemyHpMult: 1.5,
+    enemyHpMult: 2.5,
     clearShardBonus: 85,
     palette: {
       gridLine: '#ff7b29',

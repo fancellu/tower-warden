@@ -1,3 +1,4 @@
+import { buildCost, ECONOMY } from '../data/economy';
 import {
   EVOLVED_TOWER_DEFS,
   FUSION_RECIPES,
@@ -115,6 +116,11 @@ export class TowerSystem {
     return this.getStats(tower).range * (1 + tower.auraRangeBonus);
   }
 
+  /** Current price of building a new tower of this type (rises with every tower owned). */
+  public buildCost(towerId: TowerId): number {
+    return buildCost(TOWER_DEFS[towerId].tiers[0].cost, this.towers.length);
+  }
+
   public placeTower(
     towerId: TowerId,
     x: number,
@@ -122,14 +128,17 @@ export class TowerSystem {
     grid: GridMap,
     credits: number,
     mods: MetaCombatModifiers
-  ): { tower: TowerInstance | null; cost: number } {
+  ): { tower: TowerInstance | null; cost: number; reason?: string } {
+    if (this.towers.length >= ECONOMY.maxTowers) {
+      return { tower: null, cost: 0, reason: `Tower limit reached (${ECONOMY.maxTowers}) — upgrade, fuse or sell` };
+    }
     if (!grid.canPlaceTower(x, z, towerId)) {
-      return { tower: null, cost: 0 };
+      return { tower: null, cost: 0, reason: 'Cannot place here' };
     }
     const def = TOWER_DEFS[towerId];
-    const cost = def.tiers[0].cost;
+    const cost = this.buildCost(towerId);
     if (credits < cost) {
-      return { tower: null, cost: 0 };
+      return { tower: null, cost: 0, reason: `Need ${cost} Credits` };
     }
 
     const tile = grid.get(x, z)!;

@@ -91,6 +91,8 @@ export interface HudSnapshot {
   overclockTimer: number;
   activeCooldowns: number[];
   selectedBuildTower: TowerId | null;
+  /** Towers standing: each one raises the next build price (see data/economy.ts). */
+  towersOwned: number;
   selectedTower: SelectedTowerSnapshot | null;
   selectedEnemy: SelectedEnemySnapshot | null;
   selectedTile: SelectedTileSnapshot | null;
@@ -142,6 +144,7 @@ export const useGameStore = create<GameUiStore>((set) => ({
   overclockTimer: 0,
   activeCooldowns: [0, 0, 0, 0],
   selectedBuildTower: null,
+  towersOwned: 0,
   selectedTower: null,
   selectedEnemy: null,
   selectedTile: null,
