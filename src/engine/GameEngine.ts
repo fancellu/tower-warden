@@ -1,23 +1,16 @@
-import { ECONOMY, killReward } from '../data/economy';
-import { ECLIPSE_RADIUS, META_MODULES, REACTOR_CREDITS } from '../data/metaModules';
-import { SECTORS, type SectorDef, type WaveDef } from '../data/sectors';
+import type { SectorDef, WaveDef } from '../data/sectors';
 import {
   EVOLVED_TOWER_DEFS,
   fusionsFor,
   TARGET_PRIORITY_ORDER,
   TOWER_DEFS,
-  TOWER_LIST,
   type TowerId,
 } from '../data/towers';
 import { AudioEngine } from '../procedural/AudioEngine';
-import { applyDamageToEnemy, findDensestEnemyCluster } from '../sim/CombatSystem';
-import { EnemySystem, type EnemyInstance } from '../sim/EnemySystem';
-import { FluidFlowField } from '../sim/FluidFlowField';
-import { GridMap } from '../sim/GridMap';
+import type { EnemyInstance } from '../sim/EnemySystem';
+import { GameSimulation, type SimStepHooks } from '../sim/GameSimulation';
 import { MetaSystem } from '../sim/MetaSystem';
-import { ResonanceSystem, type PowerResult, type ResonancePowerId } from '../sim/ResonanceSystem';
-import { TowerSystem } from '../sim/TowerSystem';
-import { WaveDirector } from '../sim/WaveDirector';
+import type { PowerResult, ResonancePowerId } from '../sim/ResonanceSystem';
 import {
   useGameStore,
   type FusionOptionSnapshot,
@@ -55,17 +48,9 @@ export class GameEngine {
   public readonly meta = new MetaSystem();
 
   private readonly input: InputController;
-  private sector: SectorDef = SECTORS[0];
-  private grid!: GridMap;
-  private flow!: FluidFlowField;
-  private enemies!: EnemySystem;
-  private towers!: TowerSystem;
-  private resonance!: ResonanceSystem;
-  private waves!: WaveDirector;
+  private sim!: GameSimulation;
+  private readonly stepHooks: SimStepHooks;
 
-  private credits = 300;
-  private hp = 25;
-  private maxHp = 25;
   private paused = false;
   /** True when a modal paused the game, so closing it resumes play. */
   private modalAutoPaused = false;
@@ -80,12 +65,9 @@ export class GameEngine {
   private selectedTowerId: string | null = null;
   private selectedEnemyId: number | null = null;
   private selectedTilePos: { x: number; z: number } | null = null;
-  private activeCooldowns = [0, 0, 0, 0];
-  private activeOverclockTimer = 0;
   private alertText: string | null = null;
   private alertTimer = 0;
   private coachTip: string | null = null;
-  private outcome: 'playing' | 'victory' | 'defeat' = 'playing';
 
   private rafId: number | null = null;
   private lastTimestamp = 0;
@@ -116,6 +98,8 @@ export class GameEngine {
       },
     });
 
+    this.stepHooks = this.createStepHooks();
+
     if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mute') === '1') {
       this.audio.setMuted(true);
     }
@@ -133,6 +117,25 @@ export class GameEngine {
     this.rafId = requestAnimationFrame(this.loop);
   }
 
+  private get sector(): SectorDef {
+    return this.sim.sector;
+  }
+  private get grid() {
+    return this.sim.grid;
+  }
+  private get enemies() {
+    return this.sim.enemies;
+  }
+  private get towers() {
+    return this.sim.towers;
+  }
+  private get resonance() {
+    return this.sim.resonance;
+  }
+  private get waves() {
+    return this.sim.waves;
+  }
+
   private handleResize = (): void => {
     const parent = this.sceneMgr.renderer.domElement.parentElement;
     if (parent) {
@@ -141,32 +144,15 @@ export class GameEngine {
   };
 
   public loadSector(index: number): void {
-    this.sector = SECTORS[index] ?? SECTORS[0];
-    this.grid = new GridMap(this.sector);
-    this.flow = new FluidFlowField(this.grid.size);
-    FluidFlowField.markShortcuts(this.grid);
-    this.flow.recompute(this.grid);
+    this.sim = new GameSimulation(index, this.meta);
     this.shortcutWarned.clear();
-
-    this.enemies = new EnemySystem();
-    this.towers = new TowerSystem();
-    this.resonance = new ResonanceSystem();
-    this.waves = new WaveDirector();
-
-    const mods = this.meta.computeModifiers();
-    this.credits = Math.round(this.sector.startingCredits * mods.startingCreditMult);
-    this.hp = this.sector.startingHp;
-    this.maxHp = this.sector.startingHp;
     this.paused = false;
     this.modalAutoPaused = false;
-    this.outcome = 'playing';
     this.sectorRewards = null;
     this.selectedBuildTower = null;
     this.selectedTowerId = null;
     this.selectedEnemyId = null;
     this.selectedTilePos = null;
-    this.activeCooldowns = [0, 0, 0, 0];
-    this.activeOverclockTimer = 0;
     this.setAlert(`${this.sector.name} // Press Launch Wave or Space to plan`, 4.5);
     this.coachTip =
       'STEP 1: Pick Cryo [1] or Napalm [3] below, click any glowing grid pad near the cyan road, then hit LAUNCH WAVE 1.';
@@ -243,28 +229,19 @@ export class GameEngine {
   }
 
   public startNextWave(): void {
-    if (this.outcome !== 'playing') return;
+    if (this.sim.outcome !== 'playing') return;
     this.audio.unlock();
-    const res = this.waves.startNextWave(this.sector);
-    if (res.started && res.wave) {
-      this.credits += res.earlyBonus;
+    const res = this.sim.startWave((wave, newlyUnlocked) => {
       // Launching a wave is a commitment to play: never leave it frozen behind a pause.
       this.paused = false;
       this.modalAutoPaused = false;
-      this.onWaveStarted(res.wave);
-    }
+      this.onWaveStartedFeedback(wave, newlyUnlocked);
+    });
+    if (!res.started) return;
   }
 
-  /** Unlocks, alerts and coach tips for a wave that just began (launched by hand or by the countdown). */
-  private onWaveStarted(wave: WaveDef): void {
-    // Progressive tower milestone unlocking by wave number
-    const newlyUnlocked: string[] = [];
-    for (const def of TOWER_LIST) {
-      if (def.unlockWave <= wave.waveNumber && this.meta.unlockTower(def.id)) {
-        newlyUnlocked.push(def.name);
-      }
-    }
-
+  /** Audio, alerts and coach tips for a wave that just began (launched by hand or by the countdown). */
+  private onWaveStartedFeedback(wave: WaveDef, newlyUnlocked: string[]): void {
     if (newlyUnlocked.length > 0) {
       this.audio.playBuild();
       this.setAlert(`NEW TOWER UNLOCKED: ${newlyUnlocked.join(', ')}!`, 4.5);
@@ -305,23 +282,12 @@ export class GameEngine {
   }
 
   private handleGridTap(x: number, z: number): void {
-    if (this.outcome !== 'playing') return;
+    if (this.sim.outcome !== 'playing') return;
 
     if (this.selectedBuildTower) {
-      const mods = this.meta.computeModifiers().combat;
-      const res = this.towers.placeTower(
-        this.selectedBuildTower,
-        x,
-        z,
-        this.grid,
-        this.credits,
-        mods
-      );
+      const res = this.sim.placeTower(this.selectedBuildTower, x, z);
       if (res.tower) {
-        this.credits -= res.cost;
-        this.resonance.onTowerSpent(res.cost);
         this.audio.playBuild();
-        if (this.grid.dirtyFlow) this.flow.recompute(this.grid);
         this.selectedTowerId = res.tower.id;
         this.selectedEnemyId = null;
         this.selectedTilePos = null;
@@ -334,7 +300,7 @@ export class GameEngine {
     }
 
     // 1. Check if player clicked an enemy (ground or air) near (x, z)
-    let closestEnemy = null as (typeof this.enemies.enemies)[number] | null;
+    let closestEnemy: EnemyInstance | null = null;
     let closestDist = 0.95;
     for (const e of this.enemies.enemies) {
       if (e.dead || e.reachedCore) continue;
@@ -377,13 +343,10 @@ export class GameEngine {
 
   public upgradeSelectedTower(): void {
     if (!this.selectedTowerId) return;
-    const mods = this.meta.computeModifiers().combat;
-    const res = this.towers.upgradeTower(this.selectedTowerId, this.grid, this.credits, mods);
+    const res = this.sim.upgradeTower(this.selectedTowerId);
     if (res.upgraded) {
-      this.credits -= res.cost;
-      this.resonance.onTowerSpent(res.cost);
       this.audio.playBuild();
-      const tw = this.towers.towers.find((t) => t.id === this.selectedTowerId);
+      const tw = res.tower;
       if (tw) this.sceneMgr.showSelectedRange(tw.x, tw.z, this.towers.getEffectiveRange(tw));
       if (tw && tw.tier === 2) {
         const partners = fusionsFor(tw.def.id).map((f) => TOWER_DEFS[f.partner].name.split(' ')[0]);
@@ -399,10 +362,8 @@ export class GameEngine {
 
   public sellSelectedTower(): void {
     if (!this.selectedTowerId) return;
-    const refund = this.towers.sellTower(this.selectedTowerId, this.grid);
+    const refund = this.sim.sellTower(this.selectedTowerId);
     if (refund > 0) {
-      this.credits += refund;
-      if (this.grid.dirtyFlow) this.flow.recompute(this.grid);
       this.selectedTowerId = null;
       this.sceneMgr.showSelectedRange(null, null, 0);
       this.audio.playUiClick();
@@ -412,23 +373,24 @@ export class GameEngine {
 
   /** Fuses the selected tower with an adjacent max-tier partner into their evolution. */
   public fuseSelectedTower(partnerTowerId: string): void {
-    if (this.outcome !== 'playing' || !this.selectedTowerId) return;
+    if (this.sim.outcome !== 'playing' || !this.selectedTowerId) return;
     const a = this.towers.towers.find((t) => t.id === this.selectedTowerId);
     const b = this.towers.towers.find((t) => t.id === partnerTowerId);
     if (!a || !b) return;
-    const pos = (t: { x: number; z: number }) => ({ x: t.x, y: this.grid.get(t.x, t.z)?.elevation ?? 0.25, z: t.z });
+    const pos = (t: { x: number; z: number }) => ({
+      x: t.x,
+      y: this.grid.get(t.x, t.z)?.elevation ?? 0.25,
+      z: t.z,
+    });
     const aPos = pos(a);
     const bPos = pos(b);
 
-    const res = this.towers.fuseTowers(a.id, b.id, this.grid, this.credits);
+    const res = this.sim.fuseTowers(a.id, b.id);
     if (!res.tower) {
       this.setAlert(res.reason ?? 'Fusion failed', 2.4);
       this.syncHudImmediate();
       return;
     }
-    this.credits -= res.cost;
-    this.resonance.onTowerSpent(res.cost);
-    if (this.grid.dirtyFlow) this.flow.recompute(this.grid);
 
     const tw = res.tower;
     const def = EVOLVED_TOWER_DEFS[tw.def.id as keyof typeof EVOLVED_TOWER_DEFS];
@@ -453,15 +415,14 @@ export class GameEngine {
   }
 
   public triggerResonancePower(powerId?: ResonancePowerId): void {
-    if (this.outcome !== 'playing') return;
+    if (this.sim.outcome !== 'playing') return;
     const zone = this.resonance.getZone();
-    const chosen: ResonancePowerId =
+    const previewChosen: ResonancePowerId =
       powerId ?? (zone === 'dark' ? 'blackout_surge' : 'solar_flare');
-    const mods = this.meta.computeModifiers().combat;
-    const damaged = chosen === 'hardlight_restoration' ? this.damagedTerrainPoints() : [];
-    const res = this.resonance.activatePower(chosen, this.grid, this.enemies, this.towers, mods);
-    this.setAlert(res.message, 3.0);
-    if (res.ok) this.playResonancePowerFx(chosen, res, damaged);
+    const damaged = previewChosen === 'hardlight_restoration' ? this.damagedTerrainPoints() : [];
+    const { chosen, result } = this.sim.activateResonancePower(powerId);
+    this.setAlert(result.message, 3.0);
+    if (result.ok) this.playResonancePowerFx(chosen, result, damaged);
     this.syncHudImmediate();
   }
 
@@ -470,13 +431,25 @@ export class GameEngine {
     switch (power) {
       case 'solar_flare':
         if (t) {
-          this.powerFx.orbitalStrike(t.x, t.z, t.radius, { outer: '#ffd166', core: '#ffffff', scorch: '#ff8b38' }, 1.1);
+          this.powerFx.orbitalStrike(
+            t.x,
+            t.z,
+            t.radius,
+            { outer: '#ffd166', core: '#ffffff', scorch: '#ff8b38' },
+            1.1
+          );
         }
         this.audio.playPower('orbital');
         break;
       case 'blackout_surge':
         if (t) {
-          this.powerFx.blackoutSurge(t.x, t.z, t.radius, this.enemyPointsWithin(t.x, t.z, t.radius), res.vaporized ?? []);
+          this.powerFx.blackoutSurge(
+            t.x,
+            t.z,
+            t.radius,
+            this.enemyPointsWithin(t.x, t.z, t.radius),
+            res.vaporized ?? []
+          );
         }
         this.audio.playPower('surge');
         break;
@@ -520,100 +493,47 @@ export class GameEngine {
   }
 
   public triggerActiveSlot(slotIndex: number): void {
-    if (this.outcome !== 'playing') return;
-    const modId = this.meta.state.equippedActive[slotIndex];
-    if (!modId) return;
-    if ((this.activeCooldowns[slotIndex] ?? 0) > 0) {
-      this.setAlert(`Module cooling down (${this.activeCooldowns[slotIndex].toFixed(1)}s)`, 1.8);
+    if (this.sim.outcome !== 'playing') return;
+    const damagedBefore = this.damagedTerrainPoints();
+    const res = this.sim.triggerActiveSlot(slotIndex);
+    if (!res.ok) {
+      if (res.reason) this.setAlert(res.reason, 1.8);
       return;
     }
 
-    const mod = META_MODULES[modId];
-    if (!mod) return;
-    const mods = this.meta.computeModifiers().combat;
-
-    if (mod.effectKey === 'active_emp' || mod.effectKey === 'evolved_eclipse') {
-      const eclipse = mod.effectKey === 'evolved_eclipse';
-      const stunDur = 2.8;
-      const targets = this.enemies.enemies.map((e) => this.enemyPoint(e));
-      // EMP half: map-wide stun & cloak reveal
-      for (const e of this.enemies.enemies) {
-        e.stunTimer = Math.max(e.stunTimer, stunDur);
-        e.revealedTimer = Math.max(e.revealedTimer, 4.5);
-      }
-      if (eclipse) {
-        // Lance half: the eclipse strike lands on the densest cluster only
-        const c = findDensestEnemyCluster(this.enemies.enemies, ECLIPSE_RADIUS, this.grid.corePos);
-        const struck = this.enemies.enemies.filter((e) => Math.hypot(e.x - c.x, e.z - c.z) <= ECLIPSE_RADIUS);
-        const struckPts = struck.map((e) => this.enemyPoint(e));
-        for (const e of struck) {
-          e.stunTimer = Math.max(e.stunTimer, 3.5);
-          applyDamageToEnemy(e, { amount: 720, type: 'fire', isAoE: true }, mods, this.grid, this.enemies.enemies);
-        }
-        this.powerFx.eclipse(c, struckPts, 3.5);
-        this.audio.playPower('eclipse');
-      } else {
-        this.powerFx.stunWave(this.grid.corePos, targets, '#4cf6ff', stunDur);
-        this.sceneMgr.addShake(0.35);
-        this.sceneMgr.flashScreen('#4cf6ff', 0.3);
-        this.sceneMgr.kickBloom(0.55);
-        this.audio.playPower('emp');
-      }
+    const mod = res.mod!;
+    if (mod.effectKey === 'evolved_eclipse') {
+      const c = res.strikeCenter ?? this.grid.corePos;
+      const struckPts = (res.struckEnemies ?? []).map((e) => this.enemyPoint(e));
+      this.powerFx.eclipse(c, struckPts, 3.5);
+      this.audio.playPower('eclipse');
+    } else if (mod.effectKey === 'active_emp') {
+      const targets = (res.targets ?? []).map((e) => this.enemyPoint(e));
+      this.powerFx.stunWave(this.grid.corePos, targets, '#4cf6ff', 2.8);
+      this.sceneMgr.addShake(0.35);
+      this.sceneMgr.flashScreen('#4cf6ff', 0.3);
+      this.sceneMgr.kickBloom(0.55);
+      this.audio.playPower('emp');
     } else if (mod.effectKey === 'active_lance') {
-      const { x: cx, z: cz } = findDensestEnemyCluster(
-        this.enemies.enemies,
-        3.6,
-        this.grid.corePos
-      );
-      for (const e of this.enemies.enemies) {
-        if (Math.hypot(e.x - cx, e.z - cz) <= 3.6) {
-          applyDamageToEnemy(e, { amount: 210, type: 'fire', isAoE: true }, mods, this.grid, this.enemies.enemies);
-          applyDamageToEnemy(e, { amount: 210, type: 'electricity', isAoE: true }, mods, this.grid, this.enemies.enemies);
-        }
-      }
-      this.powerFx.orbitalStrike(cx, cz, 3.6, { outer: '#ffd166', core: '#4cf6ff', scorch: '#ff8b38' }, 0.85);
-      this.powerFx.lanceArcs(cx, cz, 3.6, '#4cf6ff');
+      const c = res.strikeCenter ?? this.grid.corePos;
+      this.powerFx.orbitalStrike(c.x, c.z, 3.6, { outer: '#ffd166', core: '#4cf6ff', scorch: '#ff8b38' }, 0.85);
+      this.powerFx.lanceArcs(c.x, c.z, 3.6, '#4cf6ff');
       this.audio.playPower('orbital');
-    } else if (mod.effectKey === 'active_repair' || mod.effectKey === 'evolved_geo') {
-      const geo = mod.effectKey === 'evolved_geo';
-      const amt = geo ? 0.8 : 0.55;
-      const damaged = this.damagedTerrainPoints();
-      this.grid.repairTerrain(12, 12, 24, amt);
-      if (geo) {
-        const coated: FxPoint[] = [];
-        for (const t of this.grid.tiles) {
-          if (t.kind === 'wall' || t.kind === 'ridge') {
-            this.grid.reinforceTile(t.x, t.z, 1.0);
-            coated.push({ x: t.x, y: t.elevation, z: t.z });
-          }
-        }
-        const slowed: FxPoint[] = [];
-        for (const e of this.enemies.enemies) {
-          if (e.def.domain === 'ground') {
-            e.slowAmount = Math.max(e.slowAmount, 0.65);
-            e.slowTimer = Math.max(e.slowTimer, 4.0);
-            slowed.push(this.enemyPoint(e));
-          }
-        }
-        // Every wall gets a resin coat, so the whole fortress lights up amber
-        this.powerFx.restorationWave(this.grid.corePos, coated, '#34ffd2', '#ffb347');
-        this.powerFx.resinSnare(slowed);
-      } else {
-        this.powerFx.restorationWave(this.grid.corePos, damaged, '#34ffd2', '#9dff5c');
-      }
+    } else if (mod.effectKey === 'evolved_geo') {
+      this.powerFx.restorationWave(this.grid.corePos, res.coatedTiles ?? [], '#34ffd2', '#ffb347');
+      this.powerFx.resinSnare((res.slowedEnemies ?? []).map((e) => this.enemyPoint(e)));
+      this.audio.playPower('restore');
+    } else if (mod.effectKey === 'active_repair') {
+      this.powerFx.restorationWave(this.grid.corePos, damagedBefore, '#34ffd2', '#9dff5c');
       this.audio.playPower('restore');
     } else if (mod.effectKey === 'active_overclock' || mod.effectKey === 'evolved_reactor') {
-      this.activeOverclockTimer = mod.effectKey === 'evolved_reactor' ? 8.0 : 7.0;
-      this.towers.cleanseAllEmp();
       this.powerFx.towerSurge(this.towerPoints(), '#ffd166', '#4cf6ff');
       if (mod.effectKey === 'evolved_reactor') {
-        this.credits += REACTOR_CREDITS;
         this.powerFx.creditFountain(this.grid.corePos.x, this.grid.corePos.z);
       }
       this.audio.playPower('overclock');
     }
 
-    this.activeCooldowns[slotIndex] = mod.cooldown ?? 22;
     this.setAlert(`${mod.name.toUpperCase()} ACTIVATED`, 2.6);
     this.syncHudImmediate();
   }
@@ -621,6 +541,108 @@ export class GameEngine {
   private setAlert(msg: string, duration = 3.0): void {
     this.alertText = msg;
     this.alertTimer = duration;
+  }
+
+  private createStepHooks(): SimStepHooks {
+    return {
+      onWaveStarted: (wave, newlyUnlocked) => this.onWaveStartedFeedback(wave, newlyUnlocked),
+      onWaveCleared: (clearedWave, victory) => {
+        const { shardRewardMult } = this.meta.computeModifiers();
+        const shards = Math.round(clearedWave.shardReward * shardRewardMult);
+        this.meta.addShards(shards);
+        this.setAlert(`WAVE ${clearedWave.waveNumber} CLEARED (+${shards} Shards)`, 3.2);
+        if (victory) {
+          const clearBonus = Math.round(this.sector.clearShardBonus * shardRewardMult);
+          // Credits don't carry between sectors: salvage the bank plus tower resale value into Shards.
+          const towerResale = this.towers.towers.reduce((sum, t) => sum + Math.round(t.totalSpent * 0.75), 0);
+          const salvageCredits = this.sim.credits + towerResale;
+          const salvageShards = Math.round((salvageCredits / SALVAGE_CREDITS_PER_SHARD) * shardRewardMult);
+          this.meta.addShards(clearBonus + salvageShards);
+          this.meta.markSectorCleared(this.sector.id);
+          this.sectorRewards = { clearBonus, salvageCredits, salvageShards };
+          this.setAlert(`SECTOR CLEARED! +${clearBonus + salvageShards} Shards`, 6.0);
+        }
+      },
+      onAfterFluidStep: (breached) => {
+        if (breached || this.grid.recentBreaches.length > 0) {
+          let shortcut = 0;
+          for (const b of this.grid.recentBreaches) {
+            this.sceneMgr.spawnErosionSparks(b.x, b.z, true);
+            shortcut = Math.max(shortcut, this.grid.get(b.x, b.z)?.shortcutGain ?? 0);
+          }
+          this.audio.playBreach();
+          if (shortcut > 0) {
+            this.setAlert(`SHORTCUT BREACHED! Swarm rerouting through the gap (${shortcut} tiles shorter)`, 4);
+            this.sceneMgr.addShake(0.35);
+          } else {
+            this.setAlert('Terrain breached: fluid cut a notch in the wall', 2);
+          }
+        }
+
+        // Warn once when a ridge that guards a shortcut is close to failing
+        for (const er of this.grid.recentErosions) {
+          const t = this.grid.get(er.x, er.z);
+          if (!t || t.shortcutGain <= 0 || er.integrity > SHORTCUT_WARN_INTEGRITY) continue;
+          const key = this.grid.idx(er.x, er.z);
+          if (this.shortcutWarned.has(key)) continue;
+          this.shortcutWarned.add(key);
+          this.setAlert(
+            `RIDGE FAILING (${Math.round(er.integrity * 100)}%): a breach opens a ${t.shortcutGain}-tile shortcut. Resin, Cryo, Restore, or build on it!`,
+            4.5
+          );
+          this.audio.playBreach();
+        }
+
+        if (this.grid.recentErosions.length > 0) {
+          // Spawn neon erosion sparkles on active eroding walls/ridges (capped per frame)
+          const step = Math.max(1, Math.floor(this.grid.recentErosions.length / 4));
+          for (let i = 0; i < this.grid.recentErosions.length; i += step) {
+            const er = this.grid.recentErosions[i];
+            if (Math.random() < 0.35) {
+              this.sceneMgr.spawnErosionSparks(er.x, er.z, false);
+            }
+          }
+        }
+      },
+      onShatter: (sx, sz) => {
+        this.sceneMgr.spawnAttackVisuals([
+          {
+            kind: 'aoe_ring',
+            color: '#4cf6ff',
+            damageType: 'cold',
+            points: [{ x: sx, y: 0.35, z: sz }],
+            radius: 1.8,
+          },
+        ]);
+      },
+      onAfterTowerStep: () => {
+        if (this.towers.recentVisuals.length > 0) {
+          // Evolved-tower visuals are drawn by PowerEffects; the rest by SceneManager
+          const basic = this.towers.recentVisuals.filter((v) => !this.powerFx.towerVisual(v));
+          if (basic.length > 0) this.sceneMgr.spawnAttackVisuals(basic);
+          const first = this.towers.recentVisuals[0];
+          if (first.kind === 'rail' || first.kind === 'orbital') this.audio.playPower('orbital_small');
+          else if (first.kind === 'timestop') this.audio.playPower('timestop');
+          else this.audio.playAttack(first.damageType);
+        }
+      },
+      onCoreHit: (_coreDmg, defeated) => {
+        this.sceneMgr.addShake(0.22);
+        if (defeated) {
+          this.setAlert('CORE BREACHED // SECTOR LOST', 6.0);
+        }
+      },
+      onEnemyKilled: (killed) => {
+        this.sceneMgr.spawnEnemyDeath(killed);
+        this.audio.playEnemyDeath(killed.def.isBoss, killed.def.scale);
+      },
+      onAfterEnemyStep: () => {
+        if (this.enemies.recentBossEvents.length > 0) {
+          const ev = this.enemies.recentBossEvents[0];
+          this.setAlert(`${ev.bossName.toUpperCase()}: ${ev.kind.replace('_', ' ').toUpperCase()}`, 2.8);
+        }
+      },
+    };
   }
 
   private loop = (now: number): void => {
@@ -633,7 +655,7 @@ export class GameEngine {
       if (this.alertTimer <= 0) this.alertText = null;
     }
 
-    const simDt = this.paused || this.outcome !== 'playing' ? 0 : rawDt * this.gameSpeed;
+    const simDt = this.paused || this.sim.outcome !== 'playing' ? 0 : rawDt * this.gameSpeed;
 
     if (simDt > 0) {
       this.simElapsedTime += simDt;
@@ -659,157 +681,21 @@ export class GameEngine {
   };
 
   private stepSimulation(dt: number): void {
-    const { combat, shardRewardMult } = this.meta.computeModifiers();
-
-    for (let i = 0; i < this.activeCooldowns.length; i++) {
-      if (this.activeCooldowns[i] > 0) {
-        this.activeCooldowns[i] = Math.max(0, this.activeCooldowns[i] - dt);
-      }
-    }
-    if (this.activeOverclockTimer > 0) {
-      this.activeOverclockTimer = Math.max(0, this.activeOverclockTimer - dt);
-    }
-
     // Lingering buff/debuff tells: overclocked towers spark, overheated ones smoke
     this.powerTickAccum += dt;
     if (this.powerTickAccum >= 0.2) {
       this.powerTickAccum = 0;
       if (this.resonance.overclockTimer > 0) {
         this.powerFx.overclockTick(this.towerPoints(), '#a855f7');
-      } else if (this.activeOverclockTimer > 0) {
+      } else if (this.sim.activeOverclockTimer > 0) {
         this.powerFx.overclockTick(this.towerPoints(), '#ffd166');
       } else if (this.resonance.overheatPenaltyTimer > 0) {
         this.powerFx.overheatTick(this.towerPoints());
       }
     }
 
-    // 1. Wave spawns
-    this.waves.update(dt, this.sector, this.grid, this.enemies, (clearedWave) => {
-      const shards = Math.round(clearedWave.shardReward * shardRewardMult);
-      this.meta.addShards(shards);
-      this.credits += ECONOMY.waveClearCredits;
-      this.setAlert(`WAVE ${clearedWave.waveNumber} CLEARED (+${shards} Shards)`, 3.2);
-      if (this.waves.sectorComplete && this.hp > 0) {
-        this.outcome = 'victory';
-        const clearBonus = Math.round(this.sector.clearShardBonus * shardRewardMult);
-        // Credits don't carry between sectors: salvage the bank plus tower resale value into Shards.
-        const towerResale = this.towers.towers.reduce((sum, t) => sum + Math.round(t.totalSpent * 0.75), 0);
-        const salvageCredits = this.credits + towerResale;
-        const salvageShards = Math.round((salvageCredits / SALVAGE_CREDITS_PER_SHARD) * shardRewardMult);
-        this.meta.addShards(clearBonus + salvageShards);
-        this.meta.markSectorCleared(this.sector.id);
-        this.sectorRewards = { clearBonus, salvageCredits, salvageShards };
-        this.setAlert(`SECTOR CLEARED! +${clearBonus + salvageShards} Shards`, 6.0);
-      }
-    }, (wave) => this.onWaveStarted(wave));
+    this.sim.step(dt, this.stepHooks);
 
-    // 2. Digital-fluid & erosion step
-    const tidalPresent = this.enemies.enemies.some(
-      (e) => !e.dead && e.def.bossAbility === 'tidal_surge' && e.speedBoostTimer > 0
-    );
-    const breached = this.flow.stepFluidAndErosion(
-      this.grid,
-      dt,
-      tidalPresent ? 2.5 : 1.0,
-      combat.resinResistanceBonus
-    );
-    if (breached || this.grid.recentBreaches.length > 0) {
-      let shortcut = 0;
-      for (const b of this.grid.recentBreaches) {
-        this.sceneMgr.spawnErosionSparks(b.x, b.z, true);
-        shortcut = Math.max(shortcut, this.grid.get(b.x, b.z)?.shortcutGain ?? 0);
-      }
-      this.grid.recentBreaches = [];
-      this.audio.playBreach();
-      if (shortcut > 0) {
-        this.setAlert(`SHORTCUT BREACHED! Swarm rerouting through the gap (${shortcut} tiles shorter)`, 4);
-        this.sceneMgr.addShake(0.35);
-      } else {
-        this.setAlert('Terrain breached: fluid cut a notch in the wall', 2);
-      }
-    }
-
-    // Warn once when a ridge that guards a shortcut is close to failing
-    for (const er of this.grid.recentErosions) {
-      const t = this.grid.get(er.x, er.z);
-      if (!t || t.shortcutGain <= 0 || er.integrity > SHORTCUT_WARN_INTEGRITY) continue;
-      const key = this.grid.idx(er.x, er.z);
-      if (this.shortcutWarned.has(key)) continue;
-      this.shortcutWarned.add(key);
-      this.setAlert(
-        `RIDGE FAILING (${Math.round(er.integrity * 100)}%): a breach opens a ${t.shortcutGain}-tile shortcut. Resin, Cryo, Restore, or build on it!`,
-        4.5
-      );
-      this.audio.playBreach();
-    }
-
-    if (this.grid.recentErosions.length > 0) {
-      // Spawn neon erosion sparkles on active eroding walls/ridges (capped per frame)
-      const step = Math.max(1, Math.floor(this.grid.recentErosions.length / 4));
-      for (let i = 0; i < this.grid.recentErosions.length; i += step) {
-        const er = this.grid.recentErosions[i];
-        if (Math.random() < 0.35) {
-          this.sceneMgr.spawnErosionSparks(er.x, er.z, false);
-        }
-      }
-      this.grid.recentErosions = [];
-    }
-
-    // 3. Towers attack
-    const fireMult =
-      this.resonance.getTowerFireRateMultiplier() * (this.activeOverclockTimer > 0 ? 1.65 : 1);
-    this.towers.update(dt, this.grid, this.flow, this.enemies, combat, fireMult, (sx, sz) => {
-      this.sceneMgr.spawnAttackVisuals([
-        {
-          kind: 'aoe_ring',
-          color: '#4cf6ff',
-          damageType: 'cold',
-          points: [{ x: sx, y: 0.35, z: sz }],
-          radius: 1.8,
-        },
-      ]);
-    }, this.resonance.value);
-    if (this.towers.recentVisuals.length > 0) {
-      // Evolved-tower visuals are drawn by PowerEffects; the rest by SceneManager
-      const basic = this.towers.recentVisuals.filter((v) => !this.powerFx.towerVisual(v));
-      if (basic.length > 0) this.sceneMgr.spawnAttackVisuals(basic);
-      const first = this.towers.recentVisuals[0];
-      if (first.kind === 'rail' || first.kind === 'orbital') this.audio.playPower('orbital_small');
-      else if (first.kind === 'timestop') this.audio.playPower('timestop');
-      else this.audio.playAttack(first.damageType);
-      this.towers.recentVisuals = [];
-    }
-
-    // 4. Enemies update
-    this.enemies.update(
-      dt,
-      this.grid,
-      this.flow,
-      combat,
-      (cx, cz, r, dur) => this.towers.disableInRadius(cx, cz, r, dur),
-      (coreDmg) => {
-        this.sceneMgr.addShake(0.22);
-        this.hp = Math.max(0, this.hp - coreDmg);
-        if (this.hp <= 0) {
-          this.outcome = 'defeat';
-          this.setAlert('CORE BREACHED // SECTOR LOST', 6.0);
-        }
-      },
-      (killed) => {
-        this.credits += killReward(killed.def.rewardCredits);
-        this.resonance.onEnemyKilled();
-        this.sceneMgr.spawnEnemyDeath(killed);
-        this.audio.playEnemyDeath(killed.def.isBoss, killed.def.scale);
-      }
-    );
-
-    if (this.enemies.recentBossEvents.length > 0) {
-      const ev = this.enemies.recentBossEvents.shift()!;
-      this.setAlert(`${ev.bossName.toUpperCase()}: ${ev.kind.replace('_', ' ').toUpperCase()}`, 2.8);
-    }
-
-    // 5. Resonance & adaptive soundtrack mood
-    this.resonance.update(dt, this.credits, this.sector.startingCredits);
     const bossAlive = this.enemies.enemies.some((e) => e.def.isBoss && !e.dead);
     this.audio.setMood(this.resonance.getZone(), bossAlive);
   }
@@ -950,16 +836,16 @@ export class GameEngine {
       waveTitle: curWave?.title ?? 'PRE-WAVE DEPLOYMENT',
       waveActive: this.waves.waveActive,
       intermissionTimer: this.waves.intermissionTimer,
-      credits: this.credits,
-      hp: this.hp,
-      maxHp: this.maxHp,
+      credits: this.sim.credits,
+      hp: this.sim.hp,
+      maxHp: this.sim.maxHp,
       paused: this.paused,
       gameSpeed: this.gameSpeed,
       resonance: Math.round(this.resonance.value),
       resonanceZone: this.resonance.getZone(),
       resonanceCooldown: this.resonance.powerCooldown,
       overclockTimer: this.resonance.overclockTimer,
-      activeCooldowns: [...this.activeCooldowns],
+      activeCooldowns: [...this.sim.activeCooldowns],
       selectedBuildTower: this.selectedBuildTower,
       towersOwned: this.towers.towers.length,
       selectedTower,
@@ -968,7 +854,7 @@ export class GameEngine {
       alertText: this.alertText,
       coachTip: this.coachTip,
       bossActiveName: boss ? `${boss.def.name} (${Math.round(boss.hp)}/${boss.maxHp})` : null,
-      sectorOutcome: this.outcome,
+      sectorOutcome: this.sim.outcome,
       sectorRewards: this.sectorRewards,
       muted: this.audio.isMuted(),
       retroFx: this.retroFx,
