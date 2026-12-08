@@ -2,6 +2,30 @@
 
 An isometric 3D Vaporwave × Blade Runner tower defense game built with **TypeScript**, **React 19**, **Zustand**, and **Three.js `r187` (`0.187.0`)** — featuring **100% code-generated textures, shaders, 3D geometry, sound effects, and adaptive synthwave music**.
 
+**[▶ Play it live: tower-warden.vercel.app](https://tower-warden.vercel.app/)**
+
+---
+
+## Screenshots
+
+![Field Manual — the first screen on a fresh load](docs/field-manual.png)
+*The Field Manual greets new players on first load.*
+
+![Sector select](docs/sector-select.png)
+*Five sectors, each with its own layout, clear bonus and difficulty.*
+
+![Meta-Deck Workshop](docs/meta-workshop.png)
+*The Meta-Deck Workshop: unlock tower blueprints, spend Neon Shards on passive and active modules, and merge pairs into Evolved Modules.*
+
+![Neon Promenade — sector 01](docs/neon-promenade.png)
+*Sector 01, Neon Promenade: an arcology rooftop above the megacity, with Cryo and Napalm towers covering the lane.*
+
+![Sunset Spire — sector 03](docs/sunset-spire.png)
+*Sector 03, Sunset Spire: mid-wave, with enemies pooling against the defences.*
+
+![Eclipse Citadel — sector 05](docs/eclipse-citadel.png)
+*Sector 05, Eclipse Citadel: a full 12-tower build under the haze sun. The amber blocks are shortcut ridges, which breach if the swarm erodes them.*
+
 ---
 
 ## Key Features
